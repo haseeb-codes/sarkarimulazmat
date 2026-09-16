@@ -1237,6 +1237,16 @@ export function getJobAdKind(
 	return 'other';
 }
 
+/**
+ * Job-card thumbnail URL: same path as the ad image with `_thumb` before the extension.
+ * e.g. `university_of_gujrat.webp` → `university_of_gujrat_thumb.webp`
+ */
+export function getJobAdThumbUrl(supabaseFilePath: string | null | undefined): string | null {
+	const url = getJobAdUrl(supabaseFilePath);
+	if (!url || getJobAdKind(url) !== 'image') return null;
+	return url.replace(AD_IMAGE_EXT, '_thumb$&');
+}
+
 /** @deprecated Prefer getJobAdUrl */
 export function getJobAdImageUrl(supabaseFilePath: string | null | undefined): string | null {
 	return getJobAdUrl(supabaseFilePath);

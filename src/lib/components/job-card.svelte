@@ -21,6 +21,7 @@
 		formatDateLabel,
 		formatSalary,
 		getJobAdKind,
+		getJobAdThumbUrl,
 		getJobAdUrl,
 		isRecentAd,
 		isClosingSoon,
@@ -41,6 +42,11 @@
 		isTagCountSettled,
 		subscribeTagCounts,
 	} from "$lib/tag-job-counts";
+	import {
+		ensureAdThumb,
+		getAdThumbStatus,
+		subscribeAdThumbs,
+	} from "$lib/ad-thumb";
 
 	type JobCardJob = {
 		row_id: number;
@@ -140,13 +146,31 @@
 	const hasSalaryHref = $derived(mergeFilterFlagHref(page.url, "has_salary", sort));
 	const womenOrTransOnly = $derived(isWomenOrTransOnly(job.gender));
 	const adUrl = $derived(getJobAdUrl(job.supabase_file_path));
-	/** Only images preview as a thumbnail; PDFs keep the button. Shown on sm+ in list layout. */
+	/** Candidate thumb path (`…_thumb.ext`); only shown after a non-blocking existence probe. */
+	const candidateThumbUrl = $derived(
+		getJobAdKind(job.supabase_file_path) === "image"
+			? getJobAdThumbUrl(job.supabase_file_path)
+			: null,
+	);
+	/** Bumped when the shared ad-thumb cache updates so the resolved URL re-reads. */
+	let adThumbTick = $state(0);
+	/** Probe status for the candidate thumb (`pending` until the shared cache reports). */
+	const adThumbStatus = $derived.by(() => {
+		void adThumbTick;
+		if (!candidateThumbUrl) return null;
+		return getAdThumbStatus(candidateThumbUrl) ?? "pending";
+	});
+	/** Confirmed thumb URL once the probe succeeds. */
 	const adThumbUrl = $derived(
-		getJobAdKind(job.supabase_file_path) === "image" ? adUrl : null,
+		adThumbStatus === "ok" && candidateThumbUrl ? candidateThumbUrl : null,
+	);
+	/** Reserve thumb space while probing / when present; drop only if missing. */
+	const showAdThumbSlot = $derived(
+		Boolean(candidateThumbUrl) && adThumbStatus !== "missing",
 	);
 	/** Desktop list uses the thumbnail instead; mobile always gets a View Ad button. */
 	const showViewAdBesideShare = $derived(Boolean(adUrl));
-	const hideViewAdOnDesktop = $derived(layout === "list" && Boolean(adThumbUrl));
+	const hideViewAdOnDesktop = $derived(layout === "list" && showAdThumbSlot);
 	const categoryTags = $derived(job.tags ?? []);
 	const donorName = $derived(job.donor_name?.trim() || null);
 	const donorFundedLabel = $derived(donorName ? `Funded by ${donorName}` : null);
@@ -162,6 +186,14 @@
 
 	/** Bumped when the shared tag-count cache updates so links re-read counts. */
 	let tagCountTick = $state(0);
+
+	$effect(() => {
+		if (!browser || !candidateThumbUrl) return;
+		ensureAdThumb(candidateThumbUrl);
+		return subscribeAdThumbs(() => {
+			adThumbTick += 1;
+		});
+	});
 
 	$effect(() => {
 		if (!browser || isStatic || !categoryTags.length) return;
@@ -387,21 +419,29 @@
 	<button
 		type="button"
 		onclick={() => (adOpen = true)}
-		class="group/thumb relative hidden shrink-0 overflow-hidden rounded-md ring-1 ring-border outline-none focus-visible:ring-2 focus-visible:ring-ring sm:block"
+		class="group/thumb relative hidden h-20 w-16 shrink-0 overflow-hidden rounded-md bg-muted ring-1 ring-border outline-none focus-visible:ring-2 focus-visible:ring-ring sm:block lg:h-24 lg:w-20"
 		aria-label="View advertisement for {job.title ?? 'this posting'}"
+		aria-busy={!adThumbUrl}
 	>
-		<img
-			src={adThumbUrl}
-			alt=""
-			loading="lazy"
-			decoding="async"
-			class="h-20 w-16 bg-muted object-cover object-top transition-transform duration-200 group-hover/thumb:scale-105 lg:h-24 lg:w-20"
-		/>
-		<span
-			class="absolute inset-x-0 bottom-0 bg-foreground/75 py-0.5 text-center text-[10px] font-medium text-background opacity-0 transition-opacity group-hover/thumb:opacity-100"
-		>
-			View ad
-		</span>
+		{#if adThumbUrl}
+			<img
+				src={adThumbUrl}
+				alt=""
+				decoding="async"
+				class="absolute inset-0 size-full object-cover object-top transition-transform duration-200 group-hover/thumb:scale-105"
+			/>
+			<span
+				class="absolute inset-x-0 bottom-0 bg-foreground/75 py-0.5 text-center text-[10px] font-medium text-background opacity-0 transition-opacity group-hover/thumb:opacity-100"
+			>
+				View ad
+			</span>
+		{:else}
+			<span class="sr-only">Loading advertisement thumbnail</span>
+			<span
+				aria-hidden="true"
+				class="absolute inset-0 animate-pulse bg-muted-foreground/10"
+			></span>
+		{/if}
 	</button>
 {/snippet}
 
@@ -493,7 +533,7 @@
 		<div
 			class="flex flex-col gap-2 p-2.5 sm:flex-row sm:items-start sm:gap-3 sm:px-4 sm:py-2.5"
 		>
-			{#if adThumbUrl}
+			{#if showAdThumbSlot}
 				{@render adThumb()}
 			{/if}
 

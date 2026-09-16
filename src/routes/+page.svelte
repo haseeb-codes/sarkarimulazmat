@@ -1,10 +1,27 @@
 <script lang="ts">
+	import { browser } from '$app/environment';
+	import { goto } from '$app/navigation';
 	import { navigating, page } from '$app/state';
+	import DomicilePromptDialog from '$lib/components/jobs/domicile-prompt-dialog.svelte';
 	import HomePageHero from '$lib/components/jobs/home-page-hero.svelte';
 	import JobsBrowseShell from '$lib/components/jobs/jobs-browse-shell.svelte';
 	import TagChipsAsync from '$lib/components/jobs/tag-chips-async.svelte';
+	import {
+		selectedDomicileRegions,
+		type DomicileRegionKey
+	} from '$lib/domicile-regions';
+	import { filtersToHref, selectedDomiciles } from '$lib/jobs-utils';
+	import {
+		getUserDomicile,
+		setUserDomicile,
+		USER_DOMICILE_NONE,
+		type StoredUserDomicile
+	} from '$lib/user-domicile';
 
 	let { data } = $props();
+
+	let domicilePromptOpen = $state(false);
+	let domicilePreferenceApplied = $state(false);
 
 	const isNavigating = $derived(
 		navigating.to !== null &&
@@ -18,6 +35,60 @@
 	);
 
 	const canonical = $derived(new URL('/', page.url.origin).href);
+
+	const urlHasDomicile = $derived(
+		selectedDomicileRegions(data.filters).some((key) => key !== 'any') ||
+			selectedDomiciles(data.filters).length > 0
+	);
+
+	function applyDomicileFilter(region: Exclude<DomicileRegionKey, 'any'>) {
+		goto(
+			filtersToHref(
+				{ ...data.filters, domicile_region: [region], domicile: [], page: 1 },
+				page.url.pathname
+			),
+			{ replaceState: true, keepFocus: true, noScroll: true }
+		);
+	}
+
+	function handleDomicileSelect(region: Exclude<DomicileRegionKey, 'any'>) {
+		setUserDomicile(region);
+		domicilePromptOpen = false;
+		domicilePreferenceApplied = true;
+		applyDomicileFilter(region);
+	}
+
+	function handleDomicileSkip() {
+		setUserDomicile(USER_DOMICILE_NONE);
+		domicilePromptOpen = false;
+		domicilePreferenceApplied = true;
+	}
+
+	$effect(() => {
+		if (!browser || domicilePreferenceApplied) return;
+
+		const stored = getUserDomicile();
+		const regions = selectedDomicileRegions(data.filters).filter((key) => key !== 'any');
+
+		if (urlHasDomicile) {
+			if (stored == null && regions[0]) {
+				setUserDomicile(regions[0] as StoredUserDomicile);
+			}
+			domicilePreferenceApplied = true;
+			return;
+		}
+
+		if (stored == null) {
+			domicilePromptOpen = true;
+			return;
+		}
+
+		domicilePreferenceApplied = true;
+		if (stored !== USER_DOMICILE_NONE) {
+			const region = stored;
+			queueMicrotask(() => applyDomicileFilter(region));
+		}
+	});
 </script>
 
 <svelte:head>
@@ -71,3 +142,9 @@
 		loading={isNavigating}
 	/>
 </div>
+
+<DomicilePromptDialog
+	bind:open={domicilePromptOpen}
+	onSelect={handleDomicileSelect}
+	onSkip={handleDomicileSkip}
+/>

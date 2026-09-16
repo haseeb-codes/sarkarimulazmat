@@ -829,10 +829,15 @@ export function buildJobWhere(filters: JobFilters): Prisma.JobPostingsWhereInput
 
 	if (filters.domicile_region.length) {
 		const regionOr: Prisma.JobPostingsWhereInput[] = [];
+		let includeOpenToAll = false;
 		for (const key of filters.domicile_region) {
 			const region = getDomicileRegion(key);
-			if (region) regionOr.push({ [region.column]: 1 });
+			if (!region) continue;
+			regionOr.push({ [region.column]: 1 });
+			// Specific domicile also matches ads open to any domicile.
+			if (region.key !== 'any') includeOpenToAll = true;
 		}
+		if (includeOpenToAll) regionOr.push({ domicile_any: 1 });
 		if (regionOr.length) and.push({ OR: regionOr });
 	}
 
