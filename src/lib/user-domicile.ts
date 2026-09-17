@@ -7,11 +7,27 @@ export const USER_DOMICILE_NONE = 'none' as const;
 
 export type StoredUserDomicile = DomicileRegionKey | typeof USER_DOMICILE_NONE;
 
-/** Region options offered in the first-visit domicile prompt (excludes “Any”). */
+/** Region options offered in the first-visit domicile prompt (excludes “Any”, Sindh Urban/Rural). */
+const PROMPT_EXCLUDED = new Set(['any', 'sindh_urban', 'sindh_rural']);
+
+/** Friendlier display names used only in the domicile prompt. */
+const PROMPT_LABELS: Partial<Record<DomicileRegionKey, string>> = {
+	ict: 'Islamabad',
+	ajk: 'Azad Kashmir',
+	gb: 'Gilgit-Baltistan'
+};
+
 export const DOMICILE_PROMPT_REGIONS = DOMICILE_REGIONS.filter(
-	(region): region is Exclude<(typeof DOMICILE_REGIONS)[number], { key: 'any' }> =>
-		region.key !== 'any'
-);
+	(
+		region
+	): region is Exclude<
+		(typeof DOMICILE_REGIONS)[number],
+		{ key: 'any' | 'sindh_urban' | 'sindh_rural' }
+	> => !PROMPT_EXCLUDED.has(region.key)
+).map((region) => ({
+	key: region.key,
+	label: PROMPT_LABELS[region.key] ?? region.label
+}));
 
 function isStoredUserDomicile(value: string): value is StoredUserDomicile {
 	if (value === USER_DOMICILE_NONE) return true;

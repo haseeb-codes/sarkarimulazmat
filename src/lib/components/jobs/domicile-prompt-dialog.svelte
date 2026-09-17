@@ -5,6 +5,7 @@
 	import { domicilePromptRegions } from '$lib/user-domicile';
 	import MapPinnedIcon from '@lucide/svelte/icons/map-pinned';
 	import MapPinIcon from '@lucide/svelte/icons/map-pin';
+	import XIcon from '@lucide/svelte/icons/x';
 
 	let {
 		open = $bindable(false),
@@ -41,6 +42,18 @@
 		<div class="domicile-prompt-hero relative isolate overflow-hidden px-6 pt-7 pb-6 sm:px-8 sm:pt-8">
 			<div class="domicile-prompt-hero-glow" aria-hidden="true"></div>
 			<div class="domicile-prompt-hero-grid" aria-hidden="true"></div>
+
+			<Button
+				type="button"
+				variant="ghost"
+				size="icon-sm"
+				class="absolute top-3 right-3 z-10 text-muted-foreground hover:text-foreground"
+				disabled={pendingKey !== null}
+				aria-label="Close"
+				onclick={onSkip}
+			>
+				<XIcon class="size-4" />
+			</Button>
 
 			<div class="relative flex flex-col items-center text-center">
 				<div
