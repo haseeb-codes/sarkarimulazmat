@@ -5,15 +5,35 @@
 	import {
 		activeFilterChips,
 		filtersToHref,
+		selectedDomiciles,
 		type FilterParams
 	} from '$lib/jobs-utils';
+	import { selectedDomicileRegions } from '$lib/domicile-regions';
+	import { clearUserDomicile } from '$lib/user-domicile';
 	import XIcon from '@lucide/svelte/icons/x';
 
 	let { filters }: { filters: FilterParams } = $props();
 
 	const chips = $derived(activeFilterChips(filters));
 
+	function clearsDomicilePreference(clear: Partial<FilterParams>): boolean {
+		if ('domicile_region' in clear) {
+			const remaining = selectedDomicileRegions({
+				domicile_region: clear.domicile_region
+			}).filter((key) => key !== 'any');
+			return remaining.length === 0;
+		}
+		if ('domicile' in clear) {
+			const remaining = selectedDomiciles({ domicile: clear.domicile });
+			return remaining.length === 0;
+		}
+		return false;
+	}
+
 	function clearChip(clear: Partial<FilterParams>) {
+		if (clearsDomicilePreference(clear)) {
+			clearUserDomicile();
+		}
 		goto(filtersToHref({ ...filters, ...clear, page: 1 }, page.url.pathname), {
 			keepFocus: true,
 			noScroll: true
@@ -21,6 +41,7 @@
 	}
 
 	function clearAll() {
+		clearUserDomicile();
 		goto(page.url.pathname, {
 			keepFocus: true,
 			noScroll: true

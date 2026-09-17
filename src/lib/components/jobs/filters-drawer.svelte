@@ -17,6 +17,7 @@
 		type FilterParams
 	} from '$lib/jobs-utils';
 	import { setLatestPostedDay } from '$lib/latest-posted-day';
+	import { clearUserDomicile } from '$lib/user-domicile';
 	import type { Snippet } from 'svelte';
 	import { tick, untrack } from 'svelte';
 	import FilterIcon from '@lucide/svelte/icons/sliders-horizontal';
@@ -197,6 +198,7 @@
 	}
 
 	function clearFilters() {
+		clearUserDomicile();
 		goto(page.url.pathname, {
 			keepFocus: true,
 			noScroll: true

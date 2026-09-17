@@ -40,6 +40,15 @@ export function setUserDomicile(value: StoredUserDomicile): void {
 	}
 }
 
+/** Remove the saved domicile preference (e.g. when the user clears the filter). */
+export function clearUserDomicile(): void {
+	try {
+		localStorage.removeItem(STORAGE_KEY);
+	} catch {
+		/* ignore */
+	}
+}
+
 export function domicilePromptRegions() {
 	return DOMICILE_PROMPT_REGIONS;
 }

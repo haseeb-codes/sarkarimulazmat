@@ -17,7 +17,7 @@
 		selectedDomicileRegions,
 		type DomicileRegionKey
 	} from '$lib/domicile-regions';
-	import { setUserDomicile, USER_DOMICILE_NONE } from '$lib/user-domicile';
+	import { clearUserDomicile, setUserDomicile } from '$lib/user-domicile';
 	import {
 		AGE_FILTER_DEFAULT,
 		AGE_FILTER_MAX,
@@ -298,7 +298,7 @@
 	function setDomicileRegion(next: string | null) {
 		if (!next || next === 'any') {
 			domicileRegionDraft = null;
-			setUserDomicile(USER_DOMICILE_NONE);
+			clearUserDomicile();
 			navigate({ domicile_region: [], domicile: [] });
 			return;
 		}

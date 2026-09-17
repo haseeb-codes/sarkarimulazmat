@@ -19,6 +19,7 @@
 		type FilterParams,
 		type JobSort
 	} from '$lib/jobs-utils';
+	import { clearUserDomicile } from '$lib/user-domicile';
 
 	type Job = {
 		row_id: number;
@@ -135,6 +136,7 @@
 	}
 
 	function clearFilters() {
+		clearUserDomicile();
 		goto(page.url.pathname, {
 			keepFocus: true,
 			noScroll: true
