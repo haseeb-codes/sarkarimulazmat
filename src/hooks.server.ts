@@ -3,7 +3,7 @@ import { redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { handle as authHandle } from './auth';
 import db from '$lib/server/db';
-import { parseClientDevice } from '$lib/server/request-context';
+import { parseClientDevice, shouldSkipVisitorTracking } from '$lib/server/request-context';
 import { linkVisitorToUser } from '$lib/server/user-profile';
 import {
 	isAdminLoginPath,
@@ -52,14 +52,22 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 	const ip = getClientIp(event);
 	event.locals.clientIp = ip;
 
-	const device = parseClientDevice(event.request.headers.get('user-agent'));
+	const rawUa = event.request.headers.get('user-agent');
+	const device = parseClientDevice(rawUa);
 	event.locals.userAgent = device.userAgent;
 	event.locals.browser = device.browser;
 	event.locals.browserVersion = device.browserVersion;
 	event.locals.os = device.os;
 	event.locals.deviceType = device.deviceType;
 
-	const skipTracking = isAdminPath(event.url.pathname);
+	const skipTracking = shouldSkipVisitorTracking(event.url.pathname, rawUa);
+
+	if (skipTracking) {
+		// Do not mint visitor cookies or write analytics rows for bots / non-page paths.
+		const existing = event.cookies.get(VISITOR_COOKIE);
+		if (existing) event.locals.visitorId = existing;
+		return resolve(event);
+	}
 
 	let visitorId = event.cookies.get(VISITOR_COOKIE);
 
@@ -78,7 +86,7 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 				data: { id: visitorId, ip_address: ip }
 			})
 			.catch(() => {});
-	} else if (!skipTracking) {
+	} else {
 		db.visitor
 			.update({
 				where: { id: visitorId },
@@ -93,19 +101,17 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 
 	event.locals.visitorId = visitorId;
 
-	if (!skipTracking) {
-		db.pageView
-			.create({
-				data: {
-					visitor_id: visitorId,
-					ip_address: ip,
-					path: event.url.pathname,
-					query: event.url.search || null,
-					referrer: event.request.headers.get('referer') || null
-				}
-			})
-			.catch(() => {});
-	}
+	db.pageView
+		.create({
+			data: {
+				visitor_id: visitorId,
+				ip_address: ip,
+				path: event.url.pathname,
+				query: event.url.search || null,
+				referrer: event.request.headers.get('referer') || null
+			}
+		})
+		.catch(() => {});
 
 	return resolve(event);
 };

@@ -1,7 +1,7 @@
 import db from '$lib/server/db';
 import { jobFiltersSnapshot } from '$lib/server/filters-snapshot';
 import type { JobFilters } from '$lib/server/jobs';
-import type { JobQueryTracking } from '$lib/server/request-context';
+import { isLikelyBot, type JobQueryTracking } from '$lib/server/request-context';
 
 function filtersToLogPayload(filters: JobFilters) {
 	const snapshot = jobFiltersSnapshot(filters);
@@ -19,6 +19,8 @@ export function logSearch(
 	resultCount: number,
 	tracking: JobQueryTracking
 ): void {
+	if (isLikelyBot(tracking.userAgent)) return;
+
 	db.searchLog
 		.create({
 			data: {
