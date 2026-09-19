@@ -14,9 +14,16 @@ import {
 const VISITOR_COOKIE = 'visitor_id';
 const ONE_YEAR_S = 60 * 60 * 24 * 365;
 
-/** Keep deferred database writes inside the Netlify function invocation. */
+/**
+ * Prefer Cloudflare platform bindings (Hyperdrive / secret) when present,
+ * then fall back to SvelteKit private env. Flush deferred DB work before return.
+ */
 const dbHandle: Handle = async ({ event, resolve }) => {
-	return withDb(async () => resolve(event));
+	const connectionString =
+		event.platform?.env?.HYPERDRIVE?.connectionString ||
+		event.platform?.env?.DATABASE_URL ||
+		undefined;
+	return withDb(() => resolve(event), connectionString);
 };
 
 function getClientIp(event: Parameters<Handle>[0]['event']): string | undefined {

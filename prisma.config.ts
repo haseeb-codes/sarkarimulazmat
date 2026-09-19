@@ -10,9 +10,7 @@ export default defineConfig({
   },
   datasource: {
     // Prefer DIRECT_URL for migrations; fall back so `prisma generate` works
-    // on Vercel when only DATABASE_URL is configured.
-    // url: process.env.DIRECT_URL,
-    url: process.env.DATABASE_URL ?? "postgresql://postgres.tnnsviisxesggteaxuot:H6iDGFgJXsnTFZDH@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres?pgbouncer=true",
-
+    // when only DATABASE_URL is configured (e.g. CI / Cloudflare builds).
+    url: process.env.DIRECT_URL ?? process.env.DATABASE_URL,
   },
 });

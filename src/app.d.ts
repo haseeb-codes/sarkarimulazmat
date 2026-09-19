@@ -1,5 +1,12 @@
 import type { DefaultSession } from '@auth/sveltekit';
 import type { UserProfileRecord } from '$lib/server/user-profile';
+import type {
+	CacheStorage,
+	ExecutionContext,
+	Fetcher,
+	Hyperdrive,
+	IncomingRequestCfProperties
+} from '@cloudflare/workers-types';
 
 declare module '@auth/sveltekit' {
 	interface Session {
@@ -27,6 +34,16 @@ declare global {
 			session?: import('@auth/sveltekit').Session | null;
 			profile?: UserProfileRecord | null;
 			profileComplete?: boolean;
+		}
+		interface Platform {
+			env: {
+				DATABASE_URL?: string;
+				HYPERDRIVE?: Hyperdrive;
+				ASSETS: Fetcher;
+			};
+			cf?: IncomingRequestCfProperties;
+			ctx: ExecutionContext;
+			caches: CacheStorage;
 		}
 	}
 }

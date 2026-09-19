@@ -2,9 +2,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '$lib/server/generated/prisma/client';
 import { env } from '$env/dynamic/private';
-import pg from 'pg';
 
 type DbStore = {
+	connectionString?: string;
+	prisma?: PrismaClient;
 	pending: Promise<unknown>[];
 };
 
@@ -12,32 +13,49 @@ const dbAls = new AsyncLocalStorage<DbStore>();
 
 const globalForDb = globalThis as unknown as {
 	prisma?: PrismaClient;
-	pgPool?: pg.Pool;
+	prismaConnectionString?: string;
 };
 
+function resolveConnectionString(override?: string): string {
+	const connectionString = override || env.DATABASE_URL;
+	if (!connectionString) {
+		throw new Error('DATABASE_URL is not configured');
+	}
+	return connectionString;
+}
+
+/**
+ * Prisma requires `@prisma/adapter-pg` (node-postgres). There is no official
+ * postgres.js adapter. With Cloudflare's `nodejs_compat` flag, `pg` works on
+ * Workers/Pages; prefer Hyperdrive when configured for pooled TCP.
+ */
+function createClient(connectionString: string): PrismaClient {
+	const adapter = new PrismaPg({
+		connectionString,
+		// Workers/Pages isolate concurrency is limited; keep the pool small.
+		max: 5,
+		connectionTimeoutMillis: 10_000,
+		idleTimeoutMillis: 30_000
+	});
+	return new PrismaClient({ adapter });
+}
+
 function getClient(): PrismaClient {
-	if (!globalForDb.prisma) {
-		const connectionString = env.DATABASE_URL;
-		if (!connectionString) {
-			throw new Error('DATABASE_URL is not configured');
-		}
+	const store = dbAls.getStore();
+	if (store?.prisma) return store.prisma;
 
-		const pool =
-			globalForDb.pgPool ??
-			new pg.Pool({
-				connectionString,
-				// Each Netlify function instance has its own pool. Keep it small
-				// so concurrent instances do not exhaust the database pooler.
-				max: 5,
-				connectionTimeoutMillis: 10_000,
-				idleTimeoutMillis: 30_000
-			});
+	const connectionString = resolveConnectionString(store?.connectionString);
 
-		globalForDb.pgPool = pool;
-		globalForDb.prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+	// Reuse a process-global client in long-lived Node (dev / Netlify) when the
+	// URL is unchanged. On Cloudflare, prefer request-scoped clients via withDb.
+	if (globalForDb.prisma && globalForDb.prismaConnectionString === connectionString) {
+		return globalForDb.prisma;
 	}
 
-	return globalForDb.prisma;
+	const prisma = createClient(connectionString);
+	globalForDb.prisma = prisma;
+	globalForDb.prismaConnectionString = connectionString;
+	return prisma;
 }
 
 /**
@@ -53,24 +71,45 @@ export function deferDb(task: Promise<unknown>): void {
 	}
 }
 
-/** Ensure deferred writes finish before Netlify freezes the function invocation. */
-export async function withDb<T>(fn: () => Promise<T>): Promise<T> {
+/**
+ * Run work with an optional per-request connection string (Cloudflare
+ * `platform.env.DATABASE_URL` or Hyperdrive) and flush deferred DB tasks
+ * before the isolate returns.
+ */
+export async function withDb<T>(
+	fn: () => Promise<T>,
+	connectionString?: string
+): Promise<T> {
 	const existing = dbAls.getStore();
 	if (existing) return fn();
 
-	const store: DbStore = { pending: [] };
+	const resolved = connectionString ? resolveConnectionString(connectionString) : undefined;
+	const store: DbStore = {
+		connectionString: resolved,
+		pending: []
+	};
+
+	// On Cloudflare, create a request-scoped client when the platform URL differs
+	// from the module-level default (e.g. Hyperdrive binding).
+	if (resolved && resolved !== env.DATABASE_URL) {
+		store.prisma = createClient(resolved);
+	}
+
 	return dbAls.run(store, async () => {
 		try {
 			return await fn();
 		} finally {
 			await Promise.allSettled(store.pending);
+			if (store.prisma) {
+				await store.prisma.$disconnect().catch(() => undefined);
+			}
 		}
 	});
 }
 
 /**
  * Default export keeps working for existing `import db from '$lib/server/db'`.
- * The proxy creates the pooled client lazily after runtime environment variables load.
+ * The proxy creates the client lazily after runtime environment variables load.
  */
 const db = new Proxy({} as PrismaClient, {
 	get(_target, prop, _receiver) {
