@@ -1,41 +1,32 @@
 import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import { unwasm } from 'unwasm/plugin';
 import { defineConfig, type Plugin } from 'vite';
 
 /**
- * Prisma's workerd client imports `*.wasm?module`. Vite on Windows cannot open
- * paths that contain `?`, and Cloudflare Workers need a WebAssembly.Module.
- * Inline the bytes as a Module so both local builds and Workers succeed.
+ * Vite/Rollup can fail resolving `*.wasm?module` as a real path on Windows.
+ * Resolve the bare `.wasm` file, then re-attach `?module` so unwasm emits a
+ * native WebAssembly.Module binding (required by Prisma + Cloudflare).
  */
-function prismaWasmModule(): Plugin {
-	const prefix = '\0prisma-wasm:';
-
+function resolveWasmModuleQuery(): Plugin {
 	return {
-		name: 'prisma-wasm-module',
+		name: 'resolve-wasm-module-query',
 		enforce: 'pre',
-		async resolveId(source, importer) {
+		async resolveId(source, importer, options) {
 			if (!source.includes('.wasm?module')) return null;
-			const bare = source.replace(/\?module$/, '');
-			const resolved = path.isAbsolute(bare)
-				? bare
-				: path.resolve(importer ? path.dirname(importer) : process.cwd(), bare);
-			return prefix + resolved.replace(/\\/g, '/');
-		},
-		async load(id) {
-			if (!id.startsWith(prefix)) return null;
-			const file = id.slice(prefix.length);
-			const bytes = await fs.readFile(file);
-			const base64 = bytes.toString('base64');
-			return `
-				const bytes = Uint8Array.from(atob(${JSON.stringify(base64)}), (c) => c.charCodeAt(0));
-				export default new WebAssembly.Module(bytes);
-			`;
+			const bare = source.replace(/\?module\b/, '');
+			const resolved = await this.resolve(bare, importer, { ...options, skipSelf: true });
+			if (!resolved?.id) return null;
+			return { ...resolved, id: `${resolved.id.split('?')[0]}?module` };
 		}
 	};
 }
 
 export default defineConfig({
-	plugins: [prismaWasmModule(), tailwindcss(), sveltekit()]
+	plugins: [
+		resolveWasmModuleQuery(),
+		unwasm({ esmImport: true }),
+		tailwindcss(),
+		sveltekit()
+	]
 });

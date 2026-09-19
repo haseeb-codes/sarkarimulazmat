@@ -28,9 +28,10 @@ export function resolveDatabaseUrl(override?: string): string | undefined {
 function createClient(connectionString: string): PrismaClient {
 	const adapter = new PrismaPg({
 		connectionString,
-		// Workers allow few concurrent outbound connections per request.
-		max: 1,
-		connectionTimeoutMillis: 10_000,
+		// Homepage streams several queries in parallel (count, list, facets,
+		// visitor tracking). max:1 caused intermittent pool timeouts on CF.
+		max: 5,
+		connectionTimeoutMillis: 20_000,
 		idleTimeoutMillis: 10_000
 	});
 	return new PrismaClient({ adapter });
@@ -75,6 +76,11 @@ export function deferDb(task: Promise<unknown>): void {
  * Run work with an optional per-request connection string (Cloudflare
  * `platform.env.DATABASE_URL` or Hyperdrive) and flush deferred DB tasks
  * before the isolate returns.
+ *
+ * Do not create/disconnect a request-scoped PrismaClient here: SvelteKit
+ * streaming `load` promises keep querying after `resolve()` returns the
+ * Response. Disconnecting in `finally` races those streams and surfaces as
+ * empty listings while fast queries (counts) still succeed.
  */
 export async function withDb<T>(
 	fn: () => Promise<T>,
@@ -83,25 +89,16 @@ export async function withDb<T>(
 	const existing = dbAls.getStore();
 	if (existing) return fn();
 
-	const resolved = resolveDatabaseUrl(connectionString);
 	const store: DbStore = {
-		connectionString: resolved,
+		connectionString: resolveDatabaseUrl(connectionString),
 		pending: []
 	};
-
-	// Prefer a request-scoped client on Cloudflare when a URL is available.
-	if (resolved) {
-		store.prisma = createClient(resolved);
-	}
 
 	return dbAls.run(store, async () => {
 		try {
 			return await fn();
 		} finally {
 			await Promise.allSettled(store.pending);
-			if (store.prisma) {
-				await store.prisma.$disconnect().catch(() => undefined);
-			}
 		}
 	});
 }
