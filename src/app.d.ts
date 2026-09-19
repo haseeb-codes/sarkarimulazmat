@@ -38,6 +38,10 @@ declare global {
 		interface Platform {
 			env: {
 				DATABASE_URL?: string;
+				AUTH_SECRET?: string;
+				AUTH_GOOGLE_ID?: string;
+				AUTH_GOOGLE_SECRET?: string;
+				ADMIN_PASSWORD?: string;
 				HYPERDRIVE?: Hyperdrive;
 				ASSETS: Fetcher;
 			};

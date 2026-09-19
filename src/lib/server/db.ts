@@ -16,26 +16,22 @@ const globalForDb = globalThis as unknown as {
 	prismaConnectionString?: string;
 };
 
-function resolveConnectionString(override?: string): string {
-	const connectionString = override || env.DATABASE_URL;
-	if (!connectionString) {
-		throw new Error('DATABASE_URL is not configured');
-	}
-	return connectionString;
+export function resolveDatabaseUrl(override?: string): string | undefined {
+	const value = override || env.DATABASE_URL;
+	return value?.trim() ? value.trim() : undefined;
 }
 
 /**
- * Prisma requires `@prisma/adapter-pg` (node-postgres). There is no official
- * postgres.js adapter. With Cloudflare's `nodejs_compat` flag, `pg` works on
- * Workers/Pages; prefer Hyperdrive when configured for pooled TCP.
+ * Prisma requires `@prisma/adapter-pg` (node-postgres). With Cloudflare's
+ * `nodejs_compat` flag, `pg` can use TCP; Hyperdrive is preferred when available.
  */
 function createClient(connectionString: string): PrismaClient {
 	const adapter = new PrismaPg({
 		connectionString,
-		// Workers/Pages isolate concurrency is limited; keep the pool small.
-		max: 5,
+		// Workers allow few concurrent outbound connections per request.
+		max: 1,
 		connectionTimeoutMillis: 10_000,
-		idleTimeoutMillis: 30_000
+		idleTimeoutMillis: 10_000
 	});
 	return new PrismaClient({ adapter });
 }
@@ -44,10 +40,14 @@ function getClient(): PrismaClient {
 	const store = dbAls.getStore();
 	if (store?.prisma) return store.prisma;
 
-	const connectionString = resolveConnectionString(store?.connectionString);
+	const connectionString = resolveDatabaseUrl(store?.connectionString);
+	if (!connectionString) {
+		throw new Error(
+			'DATABASE_URL is not configured. Set it in Cloudflare Pages → Settings → Environment variables (Production).'
+		);
+	}
 
-	// Reuse a process-global client in long-lived Node (dev / Netlify) when the
-	// URL is unchanged. On Cloudflare, prefer request-scoped clients via withDb.
+	// Long-lived Node (local / some hosts): reuse one client.
 	if (globalForDb.prisma && globalForDb.prismaConnectionString === connectionString) {
 		return globalForDb.prisma;
 	}
@@ -83,15 +83,14 @@ export async function withDb<T>(
 	const existing = dbAls.getStore();
 	if (existing) return fn();
 
-	const resolved = connectionString ? resolveConnectionString(connectionString) : undefined;
+	const resolved = resolveDatabaseUrl(connectionString);
 	const store: DbStore = {
 		connectionString: resolved,
 		pending: []
 	};
 
-	// On Cloudflare, create a request-scoped client when the platform URL differs
-	// from the module-level default (e.g. Hyperdrive binding).
-	if (resolved && resolved !== env.DATABASE_URL) {
+	// Prefer a request-scoped client on Cloudflare when a URL is available.
+	if (resolved) {
 		store.prisma = createClient(resolved);
 	}
 
