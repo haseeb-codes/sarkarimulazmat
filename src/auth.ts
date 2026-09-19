@@ -1,15 +1,15 @@
 import { customFetch } from '@auth/core';
 import { SvelteKitAuth } from '@auth/sveltekit';
 import Google from '@auth/sveltekit/providers/google';
-import { AUTH_GOOGLE_ID, AUTH_GOOGLE_SECRET, AUTH_SECRET } from '$env/static/private';
+import { env } from '$env/dynamic/private';
 import { authFetch } from '$lib/server/auth-fetch';
 import { ensureUserProfile } from '$lib/server/user-profile';
 
 export const { handle, signIn, signOut } = SvelteKitAuth({
 	providers: [
 		Google({
-			clientId: AUTH_GOOGLE_ID,
-			clientSecret: AUTH_GOOGLE_SECRET,
+			clientId: env.AUTH_GOOGLE_ID,
+			clientSecret: env.AUTH_GOOGLE_SECRET,
 			authorization: {
 				url: 'https://accounts.google.com/o/oauth2/v2/auth',
 				params: {
@@ -27,7 +27,7 @@ export const { handle, signIn, signOut } = SvelteKitAuth({
 			[customFetch]: authFetch
 		})
 	],
-	secret: AUTH_SECRET,
+	secret: env.AUTH_SECRET,
 	trustHost: true,
 	callbacks: {
 		async jwt({ token, account, profile }) {

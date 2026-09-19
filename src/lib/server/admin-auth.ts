@@ -1,6 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Cookies } from '@sveltejs/kit';
-import { AUTH_SECRET } from '$env/static/private';
 import { env } from '$env/dynamic/private';
 
 export const ADMIN_COOKIE = 'admin_session';
@@ -13,7 +12,7 @@ function getAdminPassword(): string | null {
 }
 
 function sessionSigningKey(password: string): string {
-	return `${AUTH_SECRET}:admin:${password}`;
+	return `${env.AUTH_SECRET}:admin:${password}`;
 }
 
 function passwordsMatch(provided: string, expected: string): boolean {

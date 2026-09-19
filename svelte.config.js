@@ -1,14 +1,11 @@
-// import adapter from '@sveltejs/adapter-vercel';
-
-// export default {
-// 	kit: {
-// 		adapter: adapter()
-// 	}
-// };
-
 // svelte.config.js
 import adapter from '@sveltejs/adapter-cloudflare';
 
-export default {
-  kit: { adapter: adapter() }
+/** @type {import('@sveltejs/kit').Config} */
+const config = {
+    kit: {
+        adapter: adapter()
+    }
 };
+
+export default config;

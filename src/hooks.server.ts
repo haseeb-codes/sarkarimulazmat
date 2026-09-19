@@ -2,7 +2,7 @@ import type { Handle } from '@sveltejs/kit';
 import { redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { handle as authHandle } from './auth';
-import db from '$lib/server/db';
+import db, { deferDb, withDb } from '$lib/server/db';
 import { parseClientDevice, shouldSkipVisitorTracking } from '$lib/server/request-context';
 import { linkVisitorToUser } from '$lib/server/user-profile';
 import {
@@ -13,6 +13,11 @@ import {
 
 const VISITOR_COOKIE = 'visitor_id';
 const ONE_YEAR_S = 60 * 60 * 24 * 365;
+
+/** Keep deferred database writes inside the Netlify function invocation. */
+const dbHandle: Handle = async ({ event, resolve }) => {
+	return withDb(async () => resolve(event));
+};
 
 function getClientIp(event: Parameters<Handle>[0]['event']): string | undefined {
 	const fromHeaders =
@@ -81,14 +86,14 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 			maxAge: ONE_YEAR_S
 		});
 
-		db.visitor
-			.create({
+		deferDb(
+			db.visitor.create({
 				data: { id: visitorId, ip_address: ip }
 			})
-			.catch(() => {});
+		);
 	} else {
-		db.visitor
-			.update({
+		deferDb(
+			db.visitor.update({
 				where: { id: visitorId },
 				data: {
 					last_seen: new Date(),
@@ -96,13 +101,13 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 					ip_address: ip
 				}
 			})
-			.catch(() => {});
+		);
 	}
 
 	event.locals.visitorId = visitorId;
 
-	db.pageView
-		.create({
+	deferDb(
+		db.pageView.create({
 			data: {
 				visitor_id: visitorId,
 				ip_address: ip,
@@ -111,7 +116,7 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 				referrer: event.request.headers.get('referer') || null
 			}
 		})
-		.catch(() => {});
+	);
 
 	return resolve(event);
 };
@@ -122,9 +127,9 @@ const linkVisitorHandle: Handle = async ({ event, resolve }) => {
 		event.locals.userId = session.user.id;
 	}
 	if (session?.user?.id && event.locals.visitorId && !isAdminPath(event.url.pathname)) {
-		linkVisitorToUser(event.locals.visitorId, session.user.id).catch(() => {});
+		deferDb(linkVisitorToUser(event.locals.visitorId, session.user.id));
 	}
 	return resolve(event);
 };
 
-export const handle = sequence(authHandle, adminHandle, visitorHandle, linkVisitorHandle);
+export const handle = sequence(dbHandle, authHandle, adminHandle, visitorHandle, linkVisitorHandle);
