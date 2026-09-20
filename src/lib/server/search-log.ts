@@ -1,4 +1,4 @@
-import db from '$lib/server/db';
+import db, { deferDb } from '$lib/server/db';
 import { jobFiltersSnapshot } from '$lib/server/filters-snapshot';
 import type { JobFilters } from '$lib/server/jobs';
 import { isLikelyBot, type JobQueryTracking } from '$lib/server/request-context';
@@ -21,8 +21,8 @@ export function logSearch(
 ): void {
 	if (isLikelyBot(tracking.userAgent)) return;
 
-	db.searchLog
-		.create({
+	deferDb(() =>
+		db.searchLog.create({
 			data: {
 				visitor_id: tracking.visitorId ?? null,
 				user_id: tracking.userId ?? null,
@@ -37,7 +37,5 @@ export function logSearch(
 				result_count: resultCount
 			}
 		})
-		.catch((err) => {
-			console.warn('SearchLog write failed', err);
-		});
+	);
 }

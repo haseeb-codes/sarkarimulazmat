@@ -3,7 +3,7 @@ import { redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { env } from '$env/dynamic/private';
 import { handle as authHandle } from './auth';
-import db, { deferDb, resolveDatabaseUrl, withDb } from '$lib/server/db';
+import db, { bindDatabaseUrl, deferDb, resolveDatabaseUrl, withDb } from '$lib/server/db';
 import { parseClientDevice, shouldSkipVisitorTracking } from '$lib/server/request-context';
 import { linkVisitorToUser } from '$lib/server/user-profile';
 import {
@@ -15,6 +15,19 @@ import {
 const VISITOR_COOKIE = 'visitor_id';
 const ONE_YEAR_S = 60 * 60 * 24 * 365;
 
+function runtimeConnectionString(platformEnv?: App.Platform['env']): string | undefined {
+	return bindDatabaseUrl(
+		platformEnv?.HYPERDRIVE?.connectionString ||
+			platformEnv?.DATABASE_URL ||
+			resolveDatabaseUrl()
+	);
+}
+
+function platformWaitUntil(event: Parameters<Handle>[0]['event']) {
+	const ctx = event.platform?.ctx;
+	return ctx?.waitUntil?.bind(ctx);
+}
+
 function missingRuntimeConfig(): string[] {
 	const missing: string[] = [];
 	if (!env.AUTH_SECRET?.trim()) missing.push('AUTH_SECRET');
@@ -24,16 +37,8 @@ function missingRuntimeConfig(): string[] {
 
 /** Fail fast with a readable page instead of Cloudflare Error 1101. */
 const configHandle: Handle = async ({ event, resolve }) => {
-	// Prefer platform bindings when SvelteKit private env is empty on Workers.
 	const platformEnv = event.platform?.env;
-	if (platformEnv?.DATABASE_URL && !env.DATABASE_URL) {
-		// platform URL is passed into withDb below; no copy needed here.
-	}
-
-	const connectionString =
-		platformEnv?.HYPERDRIVE?.connectionString ||
-		platformEnv?.DATABASE_URL ||
-		resolveDatabaseUrl();
+	const connectionString = runtimeConnectionString(platformEnv);
 
 	const missing = missingRuntimeConfig().filter((key) => {
 		if (key === 'DATABASE_URL') return !connectionString;
@@ -62,15 +67,12 @@ const configHandle: Handle = async ({ event, resolve }) => {
 };
 
 /**
- * Prefer Cloudflare platform bindings (Hyperdrive / secret) when present,
- * then fall back to SvelteKit private env. Flush deferred DB work before return.
+ * Bind Hyperdrive for the isolate, then resolve the request.
+ * Visitor/search writes are queued and flushed via waitUntil after listings.
  */
 const dbHandle: Handle = async ({ event, resolve }) => {
-	const connectionString =
-		event.platform?.env?.HYPERDRIVE?.connectionString ||
-		event.platform?.env?.DATABASE_URL ||
-		undefined;
-	return withDb(async () => resolve(event), connectionString);
+	const connectionString = runtimeConnectionString(event.platform?.env);
+	return withDb(() => resolve(event), connectionString, platformWaitUntil(event));
 };
 
 function getClientIp(event: Parameters<Handle>[0]['event']): string | undefined {
@@ -139,49 +141,37 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 			maxAge: ONE_YEAR_S
 		});
 
-		try {
-			deferDb(
-				db.visitor.create({
-					data: { id: visitorId, ip_address: ip }
-				})
-			);
-		} catch (err) {
-			console.error('visitor create skipped', err);
-		}
+		deferDb(() =>
+			db.visitor.create({
+				data: { id: visitorId, ip_address: ip }
+			})
+		);
 	} else {
-		try {
-			deferDb(
-				db.visitor.update({
-					where: { id: visitorId },
-					data: {
-						last_seen: new Date(),
-						visit_count: { increment: 1 },
-						ip_address: ip
-					}
-				})
-			);
-		} catch (err) {
-			console.error('visitor update skipped', err);
-		}
+		deferDb(() =>
+			db.visitor.update({
+				where: { id: visitorId },
+				data: {
+					last_seen: new Date(),
+					visit_count: { increment: 1 },
+					ip_address: ip
+				}
+			})
+		);
 	}
 
 	event.locals.visitorId = visitorId;
 
-	try {
-		deferDb(
-			db.pageView.create({
-				data: {
-					visitor_id: visitorId,
-					ip_address: ip,
-					path: event.url.pathname,
-					query: event.url.search || null,
-					referrer: event.request.headers.get('referer') || null
-				}
-			})
-		);
-	} catch (err) {
-		console.error('pageView create skipped', err);
-	}
+	deferDb(() =>
+		db.pageView.create({
+			data: {
+				visitor_id: visitorId,
+				ip_address: ip,
+				path: event.url.pathname,
+				query: event.url.search || null,
+				referrer: event.request.headers.get('referer') || null
+			}
+		})
+	);
 
 	return resolve(event);
 };
@@ -192,11 +182,9 @@ const linkVisitorHandle: Handle = async ({ event, resolve }) => {
 		event.locals.userId = session.user.id;
 	}
 	if (session?.user?.id && event.locals.visitorId && !isAdminPath(event.url.pathname)) {
-		try {
-			deferDb(linkVisitorToUser(event.locals.visitorId, session.user.id));
-		} catch (err) {
-			console.error('linkVisitor skipped', err);
-		}
+		const visitorId = event.locals.visitorId;
+		const userId = session.user.id;
+		deferDb(() => linkVisitorToUser(visitorId, userId));
 	}
 	return resolve(event);
 };

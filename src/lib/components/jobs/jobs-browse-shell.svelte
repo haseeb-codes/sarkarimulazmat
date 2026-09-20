@@ -61,16 +61,27 @@
 		const input = listingInput;
 		const key = filterKey;
 
-		if (!isPromise(input)) {
-			resolvedListing = { key, value: input };
-			return;
-		}
+		if (!isPromise(input)) return;
 
 		let cancelled = false;
 
-		void input.then((value) => {
-			if (!cancelled) resolvedListing = { key, value };
-		});
+		void input
+			.then((value) => {
+				if (!cancelled) resolvedListing = { key, value };
+			})
+			.catch(() => {
+				if (!cancelled) {
+					resolvedListing = {
+						key,
+						value: {
+							jobs: [],
+							total: 0,
+							totalPages: 1,
+							error: 'We could not load job listings right now. Please try again shortly.'
+						}
+					};
+				}
+			});
 
 		return () => {
 			cancelled = true;
@@ -81,18 +92,17 @@
 		const input = resultCountInput;
 		const key = filterKey;
 
-		if (input === undefined) return;
-
-		if (!isPromise(input)) {
-			resolvedCount = { key, value: input };
-			return;
-		}
+		if (input === undefined || !isPromise(input)) return;
 
 		let cancelled = false;
 
-		void input.then((value) => {
-			if (!cancelled) resolvedCount = { key, value };
-		});
+		void input
+			.then((value) => {
+				if (!cancelled) resolvedCount = { key, value };
+			})
+			.catch(() => {
+				if (!cancelled) resolvedCount = { key, value: 0 };
+			});
 
 		return () => {
 			cancelled = true;
@@ -100,12 +110,14 @@
 	});
 
 	const listing = $derived.by(() => {
+		if (!isPromise(listingInput)) return listingInput;
 		const resolved = resolvedListing;
 		return resolved && resolved.key === filterKey ? resolved.value : null;
 	});
 
 	const resultCount = $derived.by(() => {
 		if (resultCountInput === undefined) return listing?.total ?? null;
+		if (!isPromise(resultCountInput)) return resultCountInput;
 		const resolved = resolvedCount;
 		return resolved && resolved.key === filterKey ? resolved.value : null;
 	});

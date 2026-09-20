@@ -6,7 +6,6 @@ import { parseSocialImagePage } from '$lib/social-job-images';
 import db from '$lib/server/db';
 import {
 	listJobs,
-	countJobs,
 	getClosingOnDates,
 	getPostedOnDates,
 	parseJobFilters,
@@ -160,12 +159,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 		log: filtered
 	};
 
-	const resultCount = countJobs(filters).catch((err) => {
-		console.error('Failed to count category jobs', err);
-		return 0;
-	});
-
-	const listing = listJobs(filters, tracking)
+	const listing = await listJobs(filters, tracking)
 		.then((result) => ({
 			jobs: result.jobs,
 			total: result.total,
@@ -182,16 +176,6 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 			};
 		});
 
-	const closingOnDates = getClosingOnDates().catch((err) => {
-		console.error('Failed to load closing-on dates', err);
-		return [] as string[];
-	});
-
-	const postedOnDates = getPostedOnDates().catch((err) => {
-		console.error('Failed to load posted-on dates', err);
-		return [] as string[];
-	});
-
 	return {
 		kind: 'category' as const,
 		category: {
@@ -203,9 +187,15 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 		},
 		filters: filtersSnapshot,
 		filtered,
-		resultCount,
+		resultCount: listing.total,
 		listing,
-		closingOnDates,
-		postedOnDates
+		closingOnDates: getClosingOnDates().catch((err) => {
+			console.error('Failed to load closing-on dates', err);
+			return [] as string[];
+		}),
+		postedOnDates: getPostedOnDates().catch((err) => {
+			console.error('Failed to load posted-on dates', err);
+			return [] as string[];
+		})
 	};
 };

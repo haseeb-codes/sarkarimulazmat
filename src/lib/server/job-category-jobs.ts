@@ -407,14 +407,18 @@ export async function getTagCountsBySlugs(slugs: string[]): Promise<Record<strin
 	}
 
 	if (missing.length) {
-		await Promise.all(
-			missing.map(async (slug) => {
+		const concurrency = 2;
+		let next = 0;
+		const workers = Array.from({ length: Math.min(concurrency, missing.length) }, async () => {
+			while (next < missing.length) {
+				const slug = missing[next++]!;
 				const tag = tagBySlug.get(slug)!;
 				const count = await countJobCategoryJobs(tag);
 				tagCountCache.set(slug, { count, expiresAt: now + TAG_COUNT_TTL_MS });
 				result[slug] = count;
-			})
-		);
+			}
+		});
+		await Promise.all(workers);
 	}
 
 	return result;

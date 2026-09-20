@@ -3,6 +3,10 @@ pages_build_output_dir = ".svelte-kit/cloudflare"
 compatibility_date = "2026-09-19"
 compatibility_flags = ["nodejs_compat"]
 
+# Origin must be Supabase direct/session Postgres (port 5432), not the
+# transaction pooler on 6543. Hyperdrive is the pooler for Workers.
+# Local `vite dev` needs CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE
+# in `.env` (same value as DIRECT_URL).
 [[hyperdrive]]
 binding = "HYPERDRIVE"
 id = "ed1e5e8c7d914af899d5c832936e4456"
