@@ -9,13 +9,16 @@ type DeferredTask = () => Promise<unknown>;
 type DbStore = {
 	pending: DeferredTask[];
 	waitUntil?: WaitUntil;
+	connectionString?: string;
+	prisma?: PrismaClient;
 };
 
 const dbAls = new AsyncLocalStorage<DbStore>();
 
 const globalForDb = globalThis as unknown as {
-	prisma?: PrismaClient;
-	prismaConnectionString?: string;
+	/** Local/dev only — never reuse across Cloudflare Worker requests. */
+	devPrisma?: PrismaClient;
+	devPrismaConnectionString?: string;
 	boundDatabaseUrl?: string;
 };
 
@@ -69,35 +72,45 @@ export function databaseConnectionSource(
 }
 
 /**
- * Prisma requires `@prisma/adapter-pg` (node-postgres). Hyperdrive is the pool —
- * keep a small per-isolate pool so homepage queries can run in parallel.
+ * Hyperdrive already pools at the network layer. Keep the Worker-side pool tiny.
+ * Creating a new client per request is the Cloudflare-recommended pattern.
  */
 function createClient(connectionString: string): PrismaClient {
 	const adapter = new PrismaPg({
 		connectionString,
-		max: 5,
-		connectionTimeoutMillis: 8_000,
-		idleTimeoutMillis: 8_000,
+		max: 1,
+		connectionTimeoutMillis: 15_000,
+		idleTimeoutMillis: 5_000,
 		allowExitOnIdle: true
 	});
 	return new PrismaClient({ adapter });
 }
 
 function getClient(): PrismaClient {
-	const connectionString = resolveDatabaseUrl();
+	const store = dbAls.getStore();
+	if (store?.prisma) return store.prisma;
+
+	const connectionString = resolveDatabaseUrl(store?.connectionString);
 	if (!connectionString) {
 		throw new Error(
 			'DATABASE_URL is not configured. Bind Hyperdrive or set DATABASE_URL in Cloudflare Pages → Settings → Variables and Secrets (Production).'
 		);
 	}
 
-	if (globalForDb.prisma && globalForDb.prismaConnectionString === connectionString) {
-		return globalForDb.prisma;
+	// Request-scoped client (Cloudflare Workers / withDb).
+	if (store) {
+		store.prisma = createClient(connectionString);
+		return store.prisma;
+	}
+
+	// Local scripts / rare paths outside withDb — reuse one Node process client.
+	if (globalForDb.devPrisma && globalForDb.devPrismaConnectionString === connectionString) {
+		return globalForDb.devPrisma;
 	}
 
 	const prisma = createClient(connectionString);
-	globalForDb.prisma = prisma;
-	globalForDb.prismaConnectionString = connectionString;
+	globalForDb.devPrisma = prisma;
+	globalForDb.devPrismaConnectionString = connectionString;
 	return prisma;
 }
 
@@ -117,20 +130,27 @@ export function deferDb(task: Promise<unknown> | DeferredTask): void {
 	});
 }
 
-function flushDeferred(store: DbStore): void {
-	for (const thunk of store.pending) {
-		const promise = thunk().catch((err) => {
+function flushAndClose(store: DbStore): Promise<void> {
+	const tasks = store.pending.map((thunk) =>
+		thunk().catch((err) => {
 			console.error('deferred db task failed', err);
-		});
-		store.waitUntil?.(promise);
-	}
+		})
+	);
 	store.pending.length = 0;
+
+	return Promise.allSettled(tasks).then(async () => {
+		const prisma = store.prisma;
+		store.prisma = undefined;
+		if (prisma) {
+			await prisma.$disconnect().catch(() => undefined);
+		}
+	});
 }
 
 /**
- * Bind the per-request connection string (Hyperdrive) for the isolate, then
- * run the rest of the request. Analytics work is flushed after `resolve()`
- * via `waitUntil` so it cannot starve or delay job listings.
+ * Bind Hyperdrive for this request and create a request-scoped Prisma client.
+ * Do not reuse pg pools across Worker requests — stale sockets hang for ~timeout
+ * then 500 (seen as "load more" failing after a successful first page).
  */
 export async function withDb<T>(
 	fn: () => Promise<T>,
@@ -145,13 +165,19 @@ export async function withDb<T>(
 		return fn();
 	}
 
-	const store: DbStore = { pending: [], waitUntil };
+	const store: DbStore = {
+		pending: [],
+		waitUntil,
+		connectionString: resolveDatabaseUrl(connectionString)
+	};
 
 	return dbAls.run(store, async () => {
 		try {
 			return await fn();
 		} finally {
-			flushDeferred(store);
+			const cleanup = flushAndClose(store);
+			if (store.waitUntil) store.waitUntil(cleanup);
+			else await cleanup;
 		}
 	});
 }

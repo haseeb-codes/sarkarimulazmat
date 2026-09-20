@@ -1,4 +1,4 @@
-import { json, error } from '@sveltejs/kit';
+import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { listJobs, parseJobFilters } from '$lib/server/jobs';
 import { applyPersonalizedFilters } from '$lib/server/personalized-jobs';
@@ -10,7 +10,15 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 		const session = await locals.auth();
 		const filters = await applyPersonalizedFilters(parseJobFilters(url), session?.user?.id);
 		const tracking = jobQueryTrackingFromLocals(locals, repairedPathnameSearch(url));
-		const result = await listJobs(filters, tracking);
+
+		const knownTotalRaw = url.searchParams.get('knownTotal');
+		const knownTotalParsed = knownTotalRaw != null ? Number(knownTotalRaw) : NaN;
+		const knownTotal =
+			Number.isFinite(knownTotalParsed) && knownTotalParsed >= 0
+				? Math.floor(knownTotalParsed)
+				: undefined;
+
+		const result = await listJobs(filters, tracking, { knownTotal });
 		return json({
 			jobs: result.jobs,
 			total: result.total,
@@ -19,7 +27,8 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 			totalPages: result.totalPages
 		});
 	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
 		console.error('GET /api/jobs failed', err);
-		error(500, 'Could not load jobs');
+		return json({ error: 'Could not load jobs', detail: message }, { status: 500 });
 	}
 };

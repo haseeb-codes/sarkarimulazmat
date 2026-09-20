@@ -206,9 +206,21 @@
 				pageSize: filters.pageSize
 			} as FilterParams);
 			if (!params.has('pageSize')) params.set('pageSize', String(filters.pageSize));
+			if (Number.isFinite(total) && total >= 0) {
+				params.set('knownTotal', String(total));
+			}
 
 			const res = await fetch(`/api/jobs?${params.toString()}`);
-			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			if (!res.ok) {
+				let detail = `HTTP ${res.status}`;
+				try {
+					const body = (await res.json()) as { detail?: string };
+					if (body.detail) detail = body.detail;
+				} catch {
+					/* ignore */
+				}
+				throw new Error(detail);
+			}
 
 			const data = (await res.json()) as {
 				jobs: Job[];

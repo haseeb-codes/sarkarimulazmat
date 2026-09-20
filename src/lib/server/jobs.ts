@@ -2,7 +2,11 @@ import type { Prisma } from '$lib/server/generated/prisma/client';
 import db from '$lib/server/db';
 import { logSearch } from '$lib/server/search-log';
 import type { JobQueryTracking } from '$lib/server/request-context';
-import { getJobCategoryPage, getJobCategoryTags } from '$lib/job-category-pages';
+import {
+	getJobCategoryPage,
+	getJobCategoryTags,
+	JOB_CATEGORY_COLUMNS
+} from '$lib/job-category-pages';
 import { getDomicileRegion, selectedDomicileRegions } from '$lib/domicile-regions';
 import { countJobCategoryJobs, buildJobCategoryTagWhere } from '$lib/server/job-category-jobs';
 import { DEGREE_SPECIALIZATIONS } from '$lib/degree-specializations';
@@ -190,6 +194,42 @@ type ListJobsResult = {
 	pageSize: number;
 	totalPages: number;
 };
+
+export type ListJobsOptions = {
+	/** When set (e.g. infinite scroll), skip the expensive COUNT and reuse this total. */
+	knownTotal?: number;
+};
+
+/** Columns needed for list cards + tag chips — avoid selecting the full wide row. */
+const LIST_JOB_SELECT = {
+	row_id: true,
+	slug: true,
+	title: true,
+	department: true,
+	education_level: true,
+	project_program_name: true,
+	degree_area: true,
+	degrees: true,
+	grade: true,
+	place_of_posting: true,
+	domicile: true,
+	gender: true,
+	disability_quota: true,
+	collar: true,
+	donor_name: true,
+	salary: true,
+	min_age: true,
+	max_age: true,
+	ad_date: true,
+	last_date_to_apply: true,
+	supabase_file_path: true,
+	application_online_address: true,
+	email: true,
+	url_web_title: true,
+	file_creation_date: true,
+	salary_estimated: true,
+	...Object.fromEntries(JOB_CATEGORY_COLUMNS.map((column) => [column, true]))
+} as const satisfies Prisma.JobPostingsSelect;
 
 let defaultListJobsCache: { key: string; data: ListJobsResult; expiresAt: number } | null = null;
 const defaultListJobsInflight = new Map<string, Promise<ListJobsResult>>();
@@ -1105,9 +1145,11 @@ export async function countJobs(filters: JobFilters): Promise<number> {
 
 export async function listJobs(
 	filters: JobFilters,
-	tracking?: JobQueryTracking
+	tracking?: JobQueryTracking,
+	options?: ListJobsOptions
 ): Promise<ListJobsResult> {
-	const cacheKey = defaultListJobsCacheKey(filters);
+	const cacheKey =
+		options?.knownTotal == null ? defaultListJobsCacheKey(filters) : null;
 	if (cacheKey) {
 		const now = Date.now();
 		if (defaultListJobsCache && defaultListJobsCache.key === cacheKey && defaultListJobsCache.expiresAt > now) {
@@ -1116,7 +1158,7 @@ export async function listJobs(
 		const inflight = defaultListJobsInflight.get(cacheKey);
 		if (inflight) return inflight;
 
-		const pending = queryListJobs(filters)
+		const pending = queryListJobs(filters, options)
 			.then((data) => {
 				defaultListJobsCache = {
 					key: cacheKey,
@@ -1134,12 +1176,15 @@ export async function listJobs(
 		return pending;
 	}
 
-	const result = await queryListJobs(filters);
+	const result = await queryListJobs(filters, options);
 	maybeLogJobSearch(filters, result, tracking);
 	return result;
 }
 
-async function queryListJobs(filters: JobFilters): Promise<ListJobsResult> {
+async function queryListJobs(
+	filters: JobFilters,
+	options?: ListJobsOptions
+): Promise<ListJobsResult> {
 	const where = buildJobWhere(filters);
 	const skip = (filters.page - 1) * filters.pageSize;
 	const rankingPhrase = searchRankingPhrase(filters);
@@ -1183,7 +1228,8 @@ async function queryListJobs(filters: JobFilters): Promise<ListJobsResult> {
 		}
 
 		const pageJobs = await db.jobPostings.findMany({
-			where: { row_id: { in: pageIds } }
+			where: { row_id: { in: pageIds } },
+			select: LIST_JOB_SELECT
 		});
 		const byId = new Map(
 			pageJobs
@@ -1203,14 +1249,24 @@ async function queryListJobs(filters: JobFilters): Promise<ListJobsResult> {
 		};
 	}
 
+	const knownTotal =
+		options?.knownTotal != null &&
+		Number.isFinite(options.knownTotal) &&
+		options.knownTotal >= 0
+			? Math.floor(options.knownTotal)
+			: null;
+
+	const rawJobsPromise = db.jobPostings.findMany({
+		where,
+		orderBy: buildOrderBy(filters.sort),
+		skip,
+		take: filters.pageSize,
+		select: LIST_JOB_SELECT
+	});
+
 	const [rawJobs, total] = await Promise.all([
-		db.jobPostings.findMany({
-			where,
-			orderBy: buildOrderBy(filters.sort),
-			skip,
-			take: filters.pageSize
-		}),
-		db.jobPostings.count({ where })
+		rawJobsPromise,
+		knownTotal != null ? Promise.resolve(knownTotal) : db.jobPostings.count({ where })
 	]);
 
 	const jobs = rawJobs.filter(
