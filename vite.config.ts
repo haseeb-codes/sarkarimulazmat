@@ -22,11 +22,15 @@ function resolveWasmModuleQuery(): Plugin {
 	};
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
 	plugins: [
 		resolveWasmModuleQuery(),
-		unwasm({ esmImport: true }),
+		// Dev (Node SSR): base64 → WebAssembly.Module — Node allows compile-from-buffer.
+		// Build (Cloudflare): esmImport emits native `.wasm` assets — CF forbids compile-from-buffer.
+		// esmImport in `vite dev` creates `\0unwasm:external:…wasm` IDs that Vite 8's
+		// built-in wasm plugin then tries to readFile (null-byte path → crash).
+		unwasm({ esmImport: command === 'build' }),
 		tailwindcss(),
 		sveltekit()
 	]
-});
+}));
