@@ -16,9 +16,11 @@ const VISITOR_COOKIE = 'visitor_id';
 const ONE_YEAR_S = 60 * 60 * 24 * 365;
 
 function runtimeConnectionString(platformEnv?: App.Platform['env']): string | undefined {
+	// Prefer DATABASE_URL from Pages Variables/Secrets so dashboard updates take
+	// effect without re-pointing Hyperdrive. Hyperdrive remains the fallback.
 	return bindDatabaseUrl(
-		platformEnv?.HYPERDRIVE?.connectionString ||
-			platformEnv?.DATABASE_URL ||
+		platformEnv?.DATABASE_URL ||
+			platformEnv?.HYPERDRIVE?.connectionString ||
 			resolveDatabaseUrl()
 	);
 }
@@ -67,7 +69,7 @@ const configHandle: Handle = async ({ event, resolve }) => {
 };
 
 /**
- * Bind Hyperdrive for the isolate, then resolve the request.
+ * Bind the runtime DB URL for the isolate, then resolve the request.
  * Visitor/search writes are queued and flushed via waitUntil after listings.
  */
 const dbHandle: Handle = async ({ event, resolve }) => {

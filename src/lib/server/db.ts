@@ -64,10 +64,11 @@ export function bindDatabaseUrl(url?: string): string | undefined {
 export function databaseConnectionSource(
 	platformEnv?: App.Platform['env']
 ): 'hyperdrive' | 'database_url' | 'none' {
-	if (platformEnv?.HYPERDRIVE?.connectionString) return 'hyperdrive';
-	if (platformEnv?.DATABASE_URL || globalForDb.boundDatabaseUrl || env.DATABASE_URL || env.DIRECT_URL) {
+	if (platformEnv?.DATABASE_URL?.trim() || env.DATABASE_URL?.trim() || env.DIRECT_URL?.trim()) {
 		return 'database_url';
 	}
+	if (platformEnv?.HYPERDRIVE?.connectionString) return 'hyperdrive';
+	if (globalForDb.boundDatabaseUrl) return 'database_url';
 	return 'none';
 }
 

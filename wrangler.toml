@@ -3,10 +3,11 @@ pages_build_output_dir = ".svelte-kit/cloudflare"
 compatibility_date = "2026-09-19"
 compatibility_flags = ["nodejs_compat"]
 
-# Origin must be Neon (or other Postgres) direct/session host — not a
-# transaction-mode pooler. Hyperdrive is the pooler for Workers.
-# After moving DBs, update this Hyperdrive config in the Cloudflare dashboard
-# to the new origin. Local `vite dev` needs
+# Fallback when DATABASE_URL is not set in Pages Variables/Secrets.
+# Prefer updating DATABASE_URL (and DIRECT_URL for migrations) in the dashboard;
+# runtime uses DATABASE_URL first, then this Hyperdrive binding.
+# If you do rely on Hyperdrive, its origin must be a Neon direct/session host
+# (not transaction-mode pooler). Local `vite dev` needs
 # CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE in `.env`
 # (same value as DIRECT_URL).
 [[hyperdrive]]
