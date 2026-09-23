@@ -297,7 +297,7 @@ const SEARCH_LOG_SAMPLE_TTL_MS = 60 * 1000;
 const SEARCH_LOG_SAMPLE_SIZE = 2000;
 let searchLogFiltersCache: { rows: { filters: unknown }[]; expiresAt: number } | null = null;
 
-/** One shared sample for admin keyword/filter rollups — avoids 3×2000-row reads per dashboard load. */
+/** One shared sample for admin filter-chip rollups — chip taxonomy lives in app JS. */
 async function loadRecentSearchLogFilters(): Promise<{ filters: unknown }[]> {
 	const now = Date.now();
 	if (searchLogFiltersCache && searchLogFiltersCache.expiresAt > now) {
@@ -312,21 +312,28 @@ async function loadRecentSearchLogFilters(): Promise<{ filters: unknown }[]> {
 	return rows;
 }
 
+/**
+ * Keyword frequency from recent search logs.
+ * Aggregated in Postgres — Prisma cannot groupBy JSON text fields cleanly.
+ */
 export async function getSearchKeywordCounts(limit = 15): Promise<TrendPoint[]> {
-	const recent = await loadRecentSearchLogFilters();
-
-	const counts = new Map<string, number>();
-	for (const row of recent) {
-		const keyword = searchLogKeyword(row.filters);
-		if (!keyword) continue;
-		const key = keyword.toLowerCase();
-		counts.set(key, (counts.get(key) ?? 0) + 1);
-	}
-
-	return [...counts.entries()]
-		.map(([label, count]) => ({ label, count }))
-		.sort((a, b) => b.count - a.count)
-		.slice(0, limit);
+	const rows = await db.$queryRaw<{ label: string; count: number }[]>`
+		SELECT MIN(kw) AS label, COUNT(*)::int AS count
+		FROM (
+			SELECT NULLIF(
+				btrim(COALESCE(filters->>'q', filters->>'keyword')),
+				''
+			) AS kw
+			FROM search_logs
+			ORDER BY created_at DESC
+			LIMIT ${SEARCH_LOG_SAMPLE_SIZE}
+		) recent
+		WHERE kw IS NOT NULL
+		GROUP BY lower(kw)
+		ORDER BY count DESC, label ASC
+		LIMIT ${limit}
+	`;
+	return rows.map((row) => ({ label: row.label, count: row.count }));
 }
 
 /** How often each filter category appears across recent search logs. */

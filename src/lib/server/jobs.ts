@@ -7,10 +7,16 @@ import {
 	getJobCategoryTags
 } from '$lib/job-category-pages';
 import { getDomicileRegion, selectedDomicileRegions } from '$lib/domicile-regions';
-import { countJobCategoryJobs, buildJobCategoryTagWhere } from '$lib/server/job-category-jobs';
+import { buildJobCategoryTagWhere, getTagCountsBySlugs } from '$lib/server/job-category-jobs';
 import { DEGREE_SPECIALIZATIONS } from '$lib/degree-specializations';
 import { PORTAL_OPTIONS } from '$lib/filter-static-options';
 import { JOB_PORTAL_BY_LABEL } from '$lib/job-portals';
+import { LIST_JOB_SELECT, toListJobs, type ListJob } from '$lib/server/job-list-dto';
+import {
+	countActiveMultiValueParts,
+	distinctActiveMultiValueParts,
+	rankActiveMultiValueParts
+} from '$lib/server/multi-value-counts';
 import {
 	splitMultiValue,
 	toDateKey,
@@ -183,8 +189,6 @@ const FILTER_OPTIONS_CAP = 50;
 const BROWSE_COUNTS_TTL_MS = 5 * 60 * 1000;
 /** Short TTL for the default (unfiltered) homepage job list — speeds cold first visits after warm. */
 const DEFAULT_LIST_JOBS_TTL_MS = 60 * 1000;
-
-import { LIST_JOB_SELECT, toListJobs, type ListJob } from '$lib/server/job-list-dto';
 
 type ListJobsResult = {
 	jobs: ListJob[];
@@ -1089,39 +1093,6 @@ export async function getJobById(rowId: number) {
 	return db.jobPostings.findFirst({ where: { row_id: rowId } });
 }
 
-function frequencyRank(values: string[], cap = FILTER_OPTIONS_CAP): string[] {
-	const counts = new Map<string, { label: string; count: number }>();
-	for (const raw of values) {
-		for (const part of splitMultiValue(raw)) {
-			if (part.toUpperCase() === 'NA' || part === '-') continue;
-			const key = part.toLowerCase();
-			const existing = counts.get(key);
-			if (existing) existing.count += 1;
-			else counts.set(key, { label: part, count: 1 });
-		}
-	}
-	return [...counts.values()]
-		.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-		.slice(0, cap)
-		.map((x) => x.label);
-}
-
-function distinctStrings(values: (string | null)[], cap = FILTER_OPTIONS_CAP): string[] {
-	const counts = new Map<string, { label: string; count: number }>();
-	for (const v of values) {
-		const trimmed = v?.trim();
-		if (!trimmed) continue;
-		const key = trimmed.toLowerCase();
-		const existing = counts.get(key);
-		if (existing) existing.count += 1;
-		else counts.set(key, { label: trimmed, count: 1 });
-	}
-	return [...counts.values()]
-		.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-		.slice(0, cap)
-		.map((x) => x.label);
-}
-
 /** Unique grade_derived values from active postings, sorted A–Z (case-insensitive). */
 function distinctGradesAlphabetical(values: (string | null)[]): string[] {
 	const seen = new Map<string, string>();
@@ -1136,19 +1107,23 @@ function distinctGradesAlphabetical(values: (string | null)[]): string[] {
 	);
 }
 
-/** Unique labels from possibly comma-delimited fields, sorted A–Z. */
-function distinctLabelsAlphabetical(values: (string | null)[]): string[] {
-	const seen = new Map<string, string>();
-	for (const value of values) {
-		for (const part of splitMultiValue(value)) {
-			if (part.toUpperCase() === 'NA' || part === '-') continue;
-			const key = part.toLowerCase();
-			if (!seen.has(key)) seen.set(key, part);
-		}
-	}
-	return [...seen.values()].sort((a, b) =>
-		a.localeCompare(b, 'en', { sensitivity: 'base', numeric: true })
+/** Run async work over items with a fixed concurrency pool (avoids query stampedes). */
+async function mapPool<T, R>(
+	items: readonly T[],
+	concurrency: number,
+	fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+	const results = new Array<R>(items.length);
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: Math.min(concurrency, Math.max(items.length, 1)) }, async () => {
+			while (next < items.length) {
+				const i = next++;
+				results[i] = await fn(items[i]!, i);
+			}
+		})
 	);
+	return results;
 }
 
 export async function getFilterOptions(): Promise<FilterOptions> {
@@ -1157,49 +1132,36 @@ export async function getFilterOptions(): Promise<FilterOptions> {
 		return filterOptionsCache.data;
 	}
 
-	const [rows, gradeRows, domicileRows, salaryAgg] = await Promise.all([
-		db.jobPostings.findMany({
-			where: IS_ACTIVE_JOB,
-			select: {
-				degree_area: true,
-				degrees: true,
-				education_level: true,
-				place_of_posting: true
-			},
-			take: 2000
-		}),
-		db.jobPostings.findMany({
-			where: {
-				AND: [IS_ACTIVE_JOB, { grade_derived: { not: null } }]
-			},
-			select: { grade_derived: true },
-			distinct: ['grade_derived'],
-			take: 200
-		}),
-		db.jobPostings.findMany({
-			where: {
-				AND: [IS_ACTIVE_JOB, { domicile: { not: null } }]
-			},
-			select: { domicile: true },
-			distinct: ['domicile'],
-			take: 200
-		}),
-		db.jobPostings.aggregate({
-			where: {
-				AND: [IS_ACTIVE_JOB, { salary_estimated: { not: null } }]
-			},
-			_max: { salary_estimated: true }
-		})
-	]);
+	// Multi-value CSV fields: aggregate in Postgres (Prisma cannot unnest). Grades use groupBy.
+	const [degree_areas, degrees, education_levels, places, domiciles, gradeRows, salaryAgg] =
+		await Promise.all([
+			rankActiveMultiValueParts('degree_area', FILTER_OPTIONS_CAP),
+			rankActiveMultiValueParts('degrees', FILTER_OPTIONS_CAP),
+			rankActiveMultiValueParts('education_level', FILTER_OPTIONS_CAP),
+			rankActiveMultiValueParts('place_of_posting', FILTER_OPTIONS_CAP),
+			distinctActiveMultiValueParts('domicile'),
+			db.jobPostings.groupBy({
+				by: ['grade_derived'],
+				where: {
+					AND: [IS_ACTIVE_JOB, { grade_derived: { not: null } }]
+				}
+			}),
+			db.jobPostings.aggregate({
+				where: {
+					AND: [IS_ACTIVE_JOB, { salary_estimated: { not: null } }]
+				},
+				_max: { salary_estimated: true }
+			})
+		]);
 
 	const data: FilterOptions = {
-		degree_areas: frequencyRank(rows.map((r) => r.degree_area ?? '')),
-		degrees: frequencyRank(rows.map((r) => r.degrees ?? '')),
+		degree_areas,
+		degrees,
 		specializations: [...DEGREE_SPECIALIZATIONS],
-		education_levels: frequencyRank(rows.map((r) => r.education_level ?? '')),
+		education_levels,
 		grades: distinctGradesAlphabetical(gradeRows.map((r) => r.grade_derived)),
-		places: frequencyRank(rows.map((r) => r.place_of_posting ?? '')),
-		domiciles: distinctLabelsAlphabetical(domicileRows.map((r) => r.domicile)),
+		places,
+		domiciles,
 		portals: [...PORTAL_OPTIONS],
 		salary_max: salaryAgg._max.salary_estimated ?? 0
 	};
@@ -1341,91 +1303,111 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 	}
 
 	const browseWhere = buildJobWhere(browseBaseFilters());
+	const countConcurrency = 2;
 
-	const [options, adDateGroups, postedByGroups, donorGroups] = await Promise.all([
-		getFilterOptions(),
-		db.jobPostings
-			.groupBy({
-				by: ['ad_date'],
-				where: {
-					AND: [browseWhere, { ad_date: { not: null } }]
-				},
-				_count: { _all: true },
-				orderBy: { ad_date: 'desc' },
-				take: 14
+	const [adDateGroups, postedByGroups, donorGroups, educationLevelParts, degreeAreaParts, degreeParts] =
+		await Promise.all([
+			db.jobPostings
+				.groupBy({
+					by: ['ad_date'],
+					where: {
+						AND: [browseWhere, { ad_date: { not: null } }]
+					},
+					_count: { _all: true },
+					orderBy: { ad_date: 'desc' },
+					take: 14
+				})
+				.catch(() => [] as { ad_date: Date | null; _count: { _all: number } }[]),
+			db.jobPostings
+				.groupBy({
+					by: ['posted_by'],
+					where: {
+						AND: [browseWhere, { posted_by: { not: null } }]
+					},
+					_count: { _all: true },
+					orderBy: { _count: { posted_by: 'desc' } },
+					take: FILTER_OPTIONS_CAP
+				})
+				.catch(() => [] as { posted_by: string | null; _count: { _all: number } }[]),
+			db.jobPostings
+				.groupBy({
+					by: ['donor_name'],
+					where: {
+						AND: [browseWhere, { donor_name: { not: null } }]
+					},
+					_count: { _all: true },
+					orderBy: { _count: { donor_name: 'desc' } },
+					take: FILTER_OPTIONS_CAP
+				})
+				.catch(() => [] as { donor_name: string | null; _count: { _all: number } }[]),
+			// CSV fields: DB-level unnest counts (avoids N× countJobsMatching + JS frequencyRank).
+			countActiveMultiValueParts('education_level', { cap: FILTER_OPTIONS_CAP }),
+			countActiveMultiValueParts('degree_area', { cap: FILTER_OPTIONS_CAP }),
+			countActiveMultiValueParts('degrees', { cap: FILTER_OPTIONS_CAP })
+		]);
+
+	const educationLevels: BrowseEducationLink[] = educationLevelParts.map((row) => ({
+		label: row.label,
+		count: row.count
+	}));
+
+	const degreeAreaByLabel = new Map<string, { label: string; count: number }>();
+	for (const row of [...degreeAreaParts, ...degreeParts]) {
+		const key = row.label.toLowerCase();
+		const existing = degreeAreaByLabel.get(key);
+		if (!existing || row.count > existing.count) {
+			degreeAreaByLabel.set(key, { label: row.label, count: row.count });
+		}
+	}
+	const degreeAreas: BrowseDegreeAreaLink[] = [...degreeAreaByLabel.values()]
+		.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+		.slice(0, FILTER_OPTIONS_CAP)
+		.filter((item) => item.count > 0);
+
+	const interestChildren = JOB_INTEREST_TAXONOMY.flatMap((branch) =>
+		branch.children.map((child) => ({ branch: branch.label, child }))
+	);
+
+	const [genders, interestCounts, tagCountMap] = await Promise.all([
+		mapPool(GENDER_BROWSE_LINKS, countConcurrency, async (item) => ({
+			value: item.value,
+			label: item.label,
+			count: await countJobsMatching({ gender: item.value })
+		})),
+		mapPool(interestChildren, countConcurrency, async ({ child }) => ({
+			label: child.label,
+			degree_areas: child.degree_areas,
+			education_level: child.education_level,
+			q: child.q,
+			count: await countJobsMatching({
+				degree_areas: child.degree_areas ?? [],
+				education_level: child.education_level ?? null,
+				q: child.q ?? null
 			})
-			.catch(() => [] as { ad_date: Date | null; _count: { _all: number } }[]),
-		db.jobPostings
-			.groupBy({
-				by: ['posted_by'],
-				where: {
-					AND: [browseWhere, { posted_by: { not: null } }]
-				},
-				_count: { _all: true },
-				orderBy: { _count: { posted_by: 'desc' } },
-				take: FILTER_OPTIONS_CAP
-			})
-			.catch(() => [] as { posted_by: string | null; _count: { _all: number } }[]),
-		db.jobPostings
-			.groupBy({
-				by: ['donor_name'],
-				where: {
-					AND: [browseWhere, { donor_name: { not: null } }]
-				},
-				_count: { _all: true },
-				orderBy: { _count: { donor_name: 'desc' } },
-				take: FILTER_OPTIONS_CAP
-			})
-			.catch(() => [] as { donor_name: string | null; _count: { _all: number } }[])
+		})),
+		getTagCountsBySlugs(getJobCategoryTags().map((tag) => tag.slug))
 	]);
 
-	const degreeAreaLabels = [
-		...new Set([...options.degree_areas, ...options.degrees])
-	].slice(0, FILTER_OPTIONS_CAP);
-
-	const [educationLevels, genders, degreeAreas, jobInterestTree] = await Promise.all([
-		Promise.all(
-			options.education_levels.map(async (level) => ({
-				label: level,
-				count: await countJobsMatching({ education_level: level })
-			}))
-		),
-		Promise.all(
-			GENDER_BROWSE_LINKS.map(async (item) => ({
-				value: item.value,
-				label: item.label,
-				count: await countJobsMatching({ gender: item.value })
-			}))
-		),
-		Promise.all(
-			degreeAreaLabels.map(async (label) => ({
-				label,
-				count: await countJobsMatching({ degree_areas: [label] })
-			}))
-		),
-		Promise.all(
-			JOB_INTEREST_TAXONOMY.map(async (branch) => {
-				const children = await Promise.all(
-					branch.children.map(async (child) => ({
-						label: child.label,
-						degree_areas: child.degree_areas,
-						education_level: child.education_level,
-						q: child.q,
-						count: await countJobsMatching({
-							degree_areas: child.degree_areas ?? [],
-							education_level: child.education_level ?? null,
-							q: child.q ?? null
-						})
-					}))
-				);
-				return {
-					label: branch.label,
-					count: children.reduce((sum, child) => sum + child.count, 0),
-					children: children.filter((child) => child.count > 0)
-				};
-			})
-		)
-	]);
+	// Rebuild job-interest tree from flat counted children (preserve taxonomy order).
+	let interestOffset = 0;
+	const jobInterestTree: BrowseJobInterestBranch[] = JOB_INTEREST_TAXONOMY.map((branch) => {
+		const children = branch.children.map((_, i) => {
+			const counted = interestCounts[interestOffset + i]!;
+			return {
+				label: counted.label,
+				degree_areas: counted.degree_areas,
+				education_level: counted.education_level,
+				q: counted.q,
+				count: counted.count
+			};
+		});
+		interestOffset += branch.children.length;
+		return {
+			label: branch.label,
+			count: children.reduce((sum, child) => sum + child.count, 0),
+			children: children.filter((child) => child.count > 0)
+		};
+	});
 
 	const adDates = adDateGroups
 		.map((row) => {
@@ -1455,15 +1437,12 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 		})
 		.filter((row): row is BrowseDonorLink => Boolean(row));
 
-	const allTags = getJobCategoryTags();
-	const tagCounts = await Promise.all(
-		allTags.map(async (tag) => ({
+	const topTags = getJobCategoryTags()
+		.map((tag) => ({
 			slug: tag.slug,
 			label: tag.label,
-			count: await countJobCategoryJobs(tag)
+			count: tagCountMap[tag.slug] ?? 0
 		}))
-	);
-	const topTags = tagCounts
 		.filter((t) => t.count > 0)
 		.sort((a, b) => b.count - a.count)
 		.slice(0, 12);
@@ -1473,7 +1452,7 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 		postedBy,
 		donors,
 		genders,
-		degreeAreas: degreeAreas.filter((item) => item.count > 0),
+		degreeAreas,
 		educationLevels,
 		jobInterestTree: jobInterestTree.filter((branch) => branch.children.length > 0),
 		topTags

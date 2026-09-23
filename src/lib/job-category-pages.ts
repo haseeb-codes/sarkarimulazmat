@@ -904,40 +904,29 @@ export function getJobCategoryTagsForJob(job: JobCategoryMatchInput): JobCategor
 		if (!JOB_CARD_CATEGORY_SLUG_SET.has(page.slug)) continue;
 
 		let matches = false;
-		if (page.degree_area_terms?.length || page.title_terms?.length) {
-			const area = job.degree_area ?? '';
-			const title = job.title ?? '';
-			const degreeMatch = Boolean(
-				page.degree_area_terms?.some((term) => textMatchesTerm(area, term))
-			);
-			const titleMatch = Boolean(
-				page.title_terms?.some((term) => textMatchesTerm(title, term))
-			);
-			matches =
-				degreeMatch ||
-				titleMatch ||
-				Boolean(page.column && job[page.column] === 1);
-		} else if (page.degrees_terms?.length) {
-			const degrees = job.degrees ?? '';
-			const degreesMatch = page.degrees_terms.some((term) =>
-				textMatchesTerm(degrees, term)
-			);
-			matches =
-				degreesMatch || Boolean(page.column && job[page.column] === 1);
-		} else if (page.education_level_terms?.length) {
-			const level = job.education_level?.toLowerCase() ?? '';
-			matches = page.education_level_terms.some((term) => level.includes(term.toLowerCase()));
-		} else if (page.transgender_applicable) {
-			matches = (job.gender ?? '').toLowerCase().includes('transgender');
-		} else if (page.slug === 'mcom-jobs') {
-			// Card label is "Commerce (M.COM/B.COM)" — show for either flag.
+		// Prefer DB flag columns when present — avoids regex/includes over every card category.
+		if (page.slug === 'mcom-jobs') {
 			matches = job.is_mcom_job === 1 || job.is_bcom_job === 1;
 		} else if (page.slug === 'acca-jobs') {
 			matches =
 				job.is_acca_job === 1 ||
 				(job.degrees ?? '').toLowerCase().includes('acca');
-		} else if (page.column) {
-			matches = job[page.column] === 1;
+		} else if (page.column && job[page.column] === 1) {
+			matches = true;
+		} else if (page.degree_area_terms?.length || page.title_terms?.length) {
+			const area = job.degree_area ?? '';
+			const title = job.title ?? '';
+			matches =
+				Boolean(page.degree_area_terms?.some((term) => textMatchesTerm(area, term))) ||
+				Boolean(page.title_terms?.some((term) => textMatchesTerm(title, term)));
+		} else if (page.degrees_terms?.length) {
+			const degrees = job.degrees ?? '';
+			matches = page.degrees_terms.some((term) => textMatchesTerm(degrees, term));
+		} else if (page.education_level_terms?.length) {
+			const level = job.education_level?.toLowerCase() ?? '';
+			matches = page.education_level_terms.some((term) => level.includes(term.toLowerCase()));
+		} else if (page.transgender_applicable) {
+			matches = (job.gender ?? '').toLowerCase().includes('transgender');
 		}
 
 		if (matches && page.title_exclude_terms?.length) {

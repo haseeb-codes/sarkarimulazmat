@@ -3,6 +3,7 @@ import { IS_ACTIVE_JOB } from '$lib/server/jobs';
 import { toDateKey } from '$lib/jobs-utils';
 import type { TrendPoint } from '$lib/trends-types';
 import type { Prisma } from '$lib/server/generated/prisma/client';
+import { countActiveMultiValueParts } from '$lib/server/multi-value-counts';
 
 export type { TrendPoint };
 
@@ -42,8 +43,6 @@ const DOMICILE_FLAG_COLUMNS = [
 	{ column: 'domicile_gb', label: 'GB' },
 	{ column: 'domicile_fata', label: 'FATA' }
 ] as const;
-
-type EducationLevelRow = { label: string; count: number };
 
 function utcDateOnly(d: Date): Date {
 	return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
@@ -194,35 +193,12 @@ export async function getGradeDerivedCounts(): Promise<TrendPoint[]> {
 
 /**
  * Active jobs counted by education_level after splitting comma-separated values.
- * Prisma cannot unnest/split multi-value strings in a groupBy, so this uses raw SQL
- * instead of loading thousands of rows into the Worker for JS aggregation (Error 1102).
+ * Prisma cannot unnest/split multi-value strings in a groupBy, so aggregation is in Postgres.
  */
 export async function getEducationLevelCounts(): Promise<TrendPoint[]> {
 	return cachedTrend(educationLevelsCache, (e) => {
 		educationLevelsCache = e;
-	}, async () => {
-		// Mirrors splitMultiValue: comma-split, trim, dedupe per job case-insensitively, then tally.
-		const rows = await db.$queryRaw<EducationLevelRow[]>`
-			SELECT
-				MIN(part) AS label,
-				COUNT(*)::int AS count
-			FROM (
-				SELECT DISTINCT ON (j.slug, lower(btrim(part.token)))
-					j.slug,
-					btrim(part.token) AS part
-				FROM "JobPostings" j
-				CROSS JOIN LATERAL unnest(string_to_array(j.education_level, ',')) AS part(token)
-				WHERE j.is_active = 1
-					AND j.education_level IS NOT NULL
-					AND btrim(part.token) <> ''
-				ORDER BY j.slug, lower(btrim(part.token)), btrim(part.token)
-			) split
-			GROUP BY lower(part)
-			ORDER BY count DESC, label ASC
-		`;
-
-		return rows.map((row) => ({ label: row.label, count: row.count }));
-	});
+	}, async () => countActiveMultiValueParts('education_level'));
 }
 
 /** Active jobs counted by donor_name. */
