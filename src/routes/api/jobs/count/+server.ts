@@ -5,8 +5,10 @@ import { applyPersonalizedFilters } from '$lib/server/personalized-jobs';
 
 export const GET: RequestHandler = async ({ url, locals }) => {
 	try {
-		const session = await locals.auth();
-		const filters = await applyPersonalizedFilters(parseJobFilters(url), session?.user?.id);
+		const parsed = parseJobFilters(url);
+		const filters = parsed.personalized
+			? await applyPersonalizedFilters(parsed, (await locals.auth())?.user?.id)
+			: parsed;
 		const total = await countJobs(filters);
 		return json({ total });
 	} catch (err) {

@@ -85,6 +85,9 @@
 	let loadingMore = $state(false);
 	let loadMoreError = $state<string | null>(null);
 	let sentinel = $state<HTMLElement | null>(null);
+	/** Prevents overlapping infinite-scroll fetches (IntersectionObserver can fire twice). */
+	let loadMoreInflightPage: number | null = null;
+	let loadMoreAbort: AbortController | null = null;
 	/** slugs just appended via infinite scroll — highlighted briefly */
 	let freshIds = $state<Set<string>>(new Set());
 	let freshClearTimer: ReturnType<typeof setTimeout> | null = null;
@@ -185,6 +188,10 @@
 	$effect(() => {
 		void resultKey;
 		void filters.page;
+		loadMoreAbort?.abort();
+		loadMoreAbort = null;
+		loadMoreInflightPage = null;
+		loadingMore = false;
 		appended = { key: '', groups: [] };
 		browseLoadedPage.set(Math.max(1, filters.page));
 		loadMoreError = null;
@@ -196,6 +203,12 @@
 
 		const key = resultKey;
 		const nextPage = loadedPage + 1;
+		if (loadMoreInflightPage === nextPage) return;
+
+		loadMoreAbort?.abort();
+		const abort = new AbortController();
+		loadMoreAbort = abort;
+		loadMoreInflightPage = nextPage;
 		loadingMore = true;
 		loadMoreError = null;
 
@@ -210,7 +223,7 @@
 				params.set('knownTotal', String(total));
 			}
 
-			const res = await fetch(`/api/jobs?${params.toString()}`);
+			const res = await fetch(`/api/jobs?${params.toString()}`, { signal: abort.signal });
 			if (!res.ok) {
 				let detail = `HTTP ${res.status}`;
 				try {
@@ -228,7 +241,7 @@
 				totalPages: number;
 			};
 
-			if (key !== resultKey) return;
+			if (abort.signal.aborted || key !== resultKey) return;
 
 			const seen = new Set(listItems.map((job) => job.slug));
 			const newJobs = data.jobs.filter((job) => !seen.has(job.slug));
@@ -238,9 +251,12 @@
 			markFresh(newJobs.map((job) => job.slug));
 			syncPageToUrl(data.page);
 		} catch (err) {
+			if (abort.signal.aborted) return;
 			console.error('Failed to load more jobs', err);
 			loadMoreError = 'Could not load more jobs. Tap to retry.';
 		} finally {
+			if (loadMoreInflightPage === nextPage) loadMoreInflightPage = null;
+			if (loadMoreAbort === abort) loadMoreAbort = null;
 			loadingMore = false;
 		}
 	}

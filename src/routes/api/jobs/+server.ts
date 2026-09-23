@@ -7,8 +7,12 @@ import { repairedPathnameSearch } from '$lib/jobs-utils';
 
 export const GET: RequestHandler = async ({ url, locals }) => {
 	try {
-		const session = await locals.auth();
-		const filters = await applyPersonalizedFilters(parseJobFilters(url), session?.user?.id);
+		const parsed = parseJobFilters(url);
+		// Auth + profile lookup only when personalized browse is on — saves Worker CPU
+		// on the common infinite-scroll path that was hitting Error 1102.
+		const filters = parsed.personalized
+			? await applyPersonalizedFilters(parsed, (await locals.auth())?.user?.id)
+			: parsed;
 		const tracking = jobQueryTrackingFromLocals(locals, repairedPathnameSearch(url));
 
 		const knownTotalRaw = url.searchParams.get('knownTotal');

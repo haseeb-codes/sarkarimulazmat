@@ -187,8 +187,13 @@ const MAX_PAGE_SIZE = 100;
 const FILTER_OPTIONS_TTL_MS = 5 * 60 * 1000;
 const FILTER_OPTIONS_CAP = 50;
 const BROWSE_COUNTS_TTL_MS = 5 * 60 * 1000;
-/** Short TTL for the default (unfiltered) homepage job list — speeds cold first visits after warm. */
-const DEFAULT_LIST_JOBS_TTL_MS = 60 * 1000;
+/**
+ * Short TTL for browse list pages (homepage + infinite scroll).
+ * Cuts repeat Worker CPU on Cloudflare when many clients request the same page.
+ */
+const LIST_JOBS_TTL_MS = 60 * 1000;
+/** Bound isolate memory — Map insertion order acts as a simple LRU. */
+const LIST_JOBS_CACHE_MAX = 32;
 
 type ListJobsResult = {
 	jobs: ListJob[];
@@ -203,20 +208,50 @@ export type ListJobsOptions = {
 	knownTotal?: number;
 };
 
-let defaultListJobsCache: { key: string; data: ListJobsResult; expiresAt: number } | null = null;
-const defaultListJobsInflight = new Map<string, Promise<ListJobsResult>>();
+const listJobsCache = new Map<string, { data: ListJobsResult; expiresAt: number }>();
+const listJobsInflight = new Map<string, Promise<ListJobsResult>>();
 
 /**
- * Cache key for default browse (no user filters). Null when filters are active.
- *
- * The key embeds the built WHERE clause so a filter that `filtersAreActive()` does not know
- * about can never share a slot with the unfiltered list and serve its narrowed rows to
- * everyone browsing the homepage.
+ * Cache key for a list page. Embeds the built WHERE so unknown / personalized filters
+ * never share a slot with a different query.
  */
-function defaultListJobsCacheKey(filters: JobFilters): string | null {
-	if (filtersAreActive(filters)) return null;
+function listJobsCacheKey(filters: JobFilters): string {
 	const where = JSON.stringify(buildJobWhere(filters));
 	return `page=${filters.page}|pageSize=${filters.pageSize}|sort=${filters.sort}|where=${where}`;
+}
+
+function readListJobsCache(key: string): ListJobsResult | null {
+	const entry = listJobsCache.get(key);
+	if (!entry) return null;
+	if (entry.expiresAt <= Date.now()) {
+		listJobsCache.delete(key);
+		return null;
+	}
+	// Refresh LRU order
+	listJobsCache.delete(key);
+	listJobsCache.set(key, entry);
+	return entry.data;
+}
+
+function writeListJobsCache(key: string, data: ListJobsResult): void {
+	if (listJobsCache.has(key)) listJobsCache.delete(key);
+	listJobsCache.set(key, { data, expiresAt: Date.now() + LIST_JOBS_TTL_MS });
+	while (listJobsCache.size > LIST_JOBS_CACHE_MAX) {
+		const oldest = listJobsCache.keys().next().value;
+		if (oldest == null) break;
+		listJobsCache.delete(oldest);
+	}
+}
+
+function withKnownTotal(data: ListJobsResult, knownTotal?: number): ListJobsResult {
+	if (knownTotal == null || !Number.isFinite(knownTotal) || knownTotal < 0) return data;
+	const total = Math.floor(knownTotal);
+	if (data.total === total) return data;
+	return {
+		...data,
+		total,
+		totalPages: Math.max(1, Math.ceil(total / data.pageSize))
+	};
 }
 
 const JOB_INTEREST_TAXONOMY: {
@@ -1007,37 +1042,30 @@ export async function listJobs(
 	tracking?: JobQueryTracking,
 	options?: ListJobsOptions
 ): Promise<ListJobsResult> {
-	const cacheKey =
-		options?.knownTotal == null ? defaultListJobsCacheKey(filters) : null;
-	if (cacheKey) {
-		const now = Date.now();
-		if (defaultListJobsCache && defaultListJobsCache.key === cacheKey && defaultListJobsCache.expiresAt > now) {
-			return defaultListJobsCache.data;
-		}
-		const inflight = defaultListJobsInflight.get(cacheKey);
-		if (inflight) return inflight;
+	const cacheKey = listJobsCacheKey(filters);
+	const cached = readListJobsCache(cacheKey);
+	if (cached) return withKnownTotal(cached, options?.knownTotal);
 
-		const pending = queryListJobs(filters, options)
-			.then((data) => {
-				defaultListJobsCache = {
-					key: cacheKey,
-					data,
-					expiresAt: Date.now() + DEFAULT_LIST_JOBS_TTL_MS
-				};
-				defaultListJobsInflight.delete(cacheKey);
-				return data;
-			})
-			.catch((err) => {
-				defaultListJobsInflight.delete(cacheKey);
-				throw err;
-			});
-		defaultListJobsInflight.set(cacheKey, pending);
-		return pending;
+	const inflight = listJobsInflight.get(cacheKey);
+	if (inflight) {
+		const data = await inflight;
+		return withKnownTotal(data, options?.knownTotal);
 	}
 
-	const result = await queryListJobs(filters, options);
-	maybeLogJobSearch(filters, result, tracking);
-	return result;
+	const pending = queryListJobs(filters, options)
+		.then((data) => {
+			writeListJobsCache(cacheKey, data);
+			listJobsInflight.delete(cacheKey);
+			maybeLogJobSearch(filters, data, tracking);
+			return data;
+		})
+		.catch((err) => {
+			listJobsInflight.delete(cacheKey);
+			throw err;
+		});
+	listJobsInflight.set(cacheKey, pending);
+	const result = await pending;
+	return withKnownTotal(result, options?.knownTotal);
 }
 
 async function queryListJobs(
