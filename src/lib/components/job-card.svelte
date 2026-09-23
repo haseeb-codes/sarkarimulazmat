@@ -30,7 +30,6 @@
 		jobDetailHref,
 		type JobSort,
 	} from "$lib/jobs-utils";
-	import { latestPostedDay } from "$lib/latest-posted-day";
 	import ImageIcon from "@lucide/svelte/icons/image";
 	import BuildingIcon from "@lucide/svelte/icons/building-2";
 	import type { JobCategoryTagRef } from "$lib/job-category-pages";
@@ -95,7 +94,7 @@
 
 	const expired = $derived(isJobExpired(job.last_date_to_apply));
 	const closingSoon = $derived(isClosingSoon(job.last_date_to_apply));
-	const recentAd = $derived(isRecentAd(job.ad_date, $latestPostedDay));
+	const recentAd = $derived(isRecentAd(job.ad_date));
 	const ageLabel = $derived(formatAgeRange(job.min_age, job.max_age));
 	const applyByLabel = $derived(formatDateLabel(job.last_date_to_apply));
 	const adDateLabel = $derived(formatDateLabel(job.ad_date));

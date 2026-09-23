@@ -16,7 +16,6 @@
 		urlHasSearchParams,
 		type FilterParams
 	} from '$lib/jobs-utils';
-	import { setLatestPostedDay } from '$lib/latest-posted-day';
 	import { clearUserDomicile } from '$lib/user-domicile';
 	import type { Snippet } from 'svelte';
 	import { tick, untrack } from 'svelte';
@@ -66,33 +65,6 @@
 	/** Three border blinks after the fresh-card highlight ends. */
 	const FILTER_BORDER_BLINK_MS = 4200;
 
-	function isPromise<T>(value: T | Promise<T>): value is Promise<T> {
-		return (
-			typeof value === 'object' &&
-			value !== null &&
-			'then' in value &&
-			typeof (value as Promise<T>).then === 'function'
-		);
-	}
-
-	/** Newest unique ad_date drives which jobs get the blinking "New" badge. */
-	$effect(() => {
-		const input = postedOnDates;
-		if (input == null) return;
-
-		if (!isPromise(input)) {
-			setLatestPostedDay(input);
-			return;
-		}
-
-		let cancelled = false;
-		void input.then((dates) => {
-			if (!cancelled) setLatestPostedDay(dates);
-		});
-		return () => {
-			cancelled = true;
-		};
-	});
 	const browseUrl = $derived(
 		navigating.to?.url.pathname === page.url.pathname ? navigating.to.url : page.url
 	);

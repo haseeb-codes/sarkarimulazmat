@@ -73,18 +73,8 @@ export function daysSinceDate(value: string | Date | null | undefined): number |
 	return Math.floor(diffMs / (1000 * 60 * 60 * 24));
 }
 
-/**
- * True when the ad was posted on the latest posting day (today if any jobs
- * were added today, otherwise the most recent prior day with postings).
- * Without `latestPostedDay`, falls back to “posted today” only.
- */
-export function isRecentAd(
-	adDate: string | Date | null | undefined,
-	latestPostedDay?: string | null
-): boolean {
-	const dateKey = toDateKey(adDate);
-	if (!dateKey) return false;
-	if (latestPostedDay) return dateKey === latestPostedDay;
+/** True when the ad was posted on the current UTC calendar date. */
+export function isRecentAd(adDate: string | Date | null | undefined): boolean {
 	return daysSinceDate(adDate) === 0;
 }
 
