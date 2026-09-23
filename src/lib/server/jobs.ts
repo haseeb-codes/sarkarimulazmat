@@ -222,7 +222,7 @@ const LIST_JOB_SELECT = {
 	max_age: true,
 	ad_date: true,
 	last_date_to_apply: true,
-	supabase_file_path: true,
+	cloudflare_file_path: true,
 	application_online_address: true,
 	email: true,
 	url_web_title: true,

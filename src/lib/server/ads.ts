@@ -155,7 +155,7 @@ export async function getAdBySlug(adSlug: string): Promise<AdDetail | null> {
 			file_creation_date: true,
 			ad_content: true,
 			ad_full_text_summary: true,
-			supabase_file_path: true,
+			cloudflare_file_path: true,
 			is_active: true
 		}
 	});

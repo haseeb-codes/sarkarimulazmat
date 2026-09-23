@@ -1,5 +1,5 @@
 import type { Handle } from '@sveltejs/kit';
-import { redirect } from '@sveltejs/kit';
+import { isHttpError, isRedirect, redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { env } from '$env/dynamic/private';
 import { handle as authHandle } from './auth';
@@ -140,38 +140,35 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 			sameSite: 'lax',
 			maxAge: ONE_YEAR_S
 		});
-
-		deferDb(() =>
-			db.visitor.create({
-				data: { id: visitorId, ip_address: ip }
-			})
-		);
-	} else {
-		deferDb(() =>
-			db.visitor.update({
-				where: { id: visitorId },
-				data: {
-					last_seen: new Date(),
-					visit_count: { increment: 1 },
-					ip_address: ip
-				}
-			})
-		);
 	}
 
 	event.locals.visitorId = visitorId;
 
-	deferDb(() =>
-		db.pageView.create({
+	// Upsert so cookies from a previous DB (e.g. after migrating to Neon) still work.
+	// Keep visitor + page view in one task so the FK parent exists before the child row.
+	const path = event.url.pathname;
+	const query = event.url.search || null;
+	const referrer = event.request.headers.get('referer') || null;
+	deferDb(async () => {
+		await db.visitor.upsert({
+			where: { id: visitorId },
+			create: { id: visitorId, ip_address: ip },
+			update: {
+				last_seen: new Date(),
+				visit_count: { increment: 1 },
+				ip_address: ip
+			}
+		});
+		await db.pageView.create({
 			data: {
 				visitor_id: visitorId,
 				ip_address: ip,
-				path: event.url.pathname,
-				query: event.url.search || null,
-				referrer: event.request.headers.get('referer') || null
+				path,
+				query,
+				referrer
 			}
-		})
-	);
+		});
+	});
 
 	return resolve(event);
 };
@@ -202,6 +199,8 @@ export const handle: Handle = async (input) => {
 	try {
 		return await appHandle(input);
 	} catch (err) {
+		// SvelteKit redirects / HTTP errors must propagate (e.g. /admin → login).
+		if (isRedirect(err) || isHttpError(err)) throw err;
 		console.error('Unhandled request error', err);
 		const message = err instanceof Error ? err.message : String(err);
 		return new Response(`Worker error: ${message}`, {

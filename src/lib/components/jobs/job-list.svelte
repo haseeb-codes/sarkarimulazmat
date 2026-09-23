@@ -42,7 +42,7 @@
 		min_age: number | null;
 		max_age: number | null;
 		last_date_to_apply: string | Date | null;
-		supabase_file_path?: string | null;
+		cloudflare_file_path?: string | null;
 		application_online_address?: string | null;
 		email?: string | null;
 	};

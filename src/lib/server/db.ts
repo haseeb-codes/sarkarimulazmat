@@ -24,8 +24,8 @@ const globalForDb = globalThis as unknown as {
 
 /**
  * Prisma prepared statements break on Supabase's transaction pooler (port 6543).
- * Hyperdrive and the session pooler (5432) both support them. Never rewrite
- * Hyperdrive URLs — they already point at Cloudflare's proxy.
+ * Hyperdrive and Neon’s `-pooler` host (PgBouncer) are fine with the pg adapter.
+ * Never rewrite Hyperdrive URLs — they already point at Cloudflare's proxy.
  */
 function sanitizeWorkerConnectionString(url: string): string {
 	try {
@@ -79,7 +79,8 @@ function createClient(connectionString: string): PrismaClient {
 	const adapter = new PrismaPg({
 		connectionString,
 		max: 1,
-		connectionTimeoutMillis: 15_000,
+		// Neon compute can be cold after idle; allow time to wake.
+		connectionTimeoutMillis: 60_000,
 		idleTimeoutMillis: 5_000,
 		allowExitOnIdle: true
 	});
@@ -130,21 +131,24 @@ export function deferDb(task: Promise<unknown> | DeferredTask): void {
 	});
 }
 
-function flushAndClose(store: DbStore): Promise<void> {
-	const tasks = store.pending.map((thunk) =>
-		thunk().catch((err) => {
-			console.error('deferred db task failed', err);
-		})
-	);
-	store.pending.length = 0;
+async function flushAndClose(store: DbStore): Promise<void> {
+	// Run sequentially so visitor upserts finish before search_logs / page_views
+	// that reference visitor_id (parallel flush caused P2003 after DB migrations).
+	const tasks = store.pending.splice(0, store.pending.length);
 
-	return Promise.allSettled(tasks).then(async () => {
-		const prisma = store.prisma;
-		store.prisma = undefined;
-		if (prisma) {
-			await prisma.$disconnect().catch(() => undefined);
+	for (const thunk of tasks) {
+		try {
+			await thunk();
+		} catch (err) {
+			console.error('deferred db task failed', err);
 		}
-	});
+	}
+
+	const prisma = store.prisma;
+	store.prisma = undefined;
+	if (prisma) {
+		await prisma.$disconnect().catch(() => undefined);
+	}
 }
 
 /**

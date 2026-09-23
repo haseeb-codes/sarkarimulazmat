@@ -27,7 +27,7 @@ export type ListJob = {
 	max_age: number | null;
 	ad_date: string | null;
 	last_date_to_apply: string | null;
-	supabase_file_path: string | null;
+	cloudflare_file_path: string | null;
 	application_online_address: string | null;
 	email: string | null;
 	url_web_title: string | null;
@@ -57,7 +57,7 @@ type ListJobSource = Pick<
 	| 'max_age'
 	| 'ad_date'
 	| 'last_date_to_apply'
-	| 'supabase_file_path'
+	| 'cloudflare_file_path'
 	| 'application_online_address'
 	| 'email'
 	| 'url_web_title'
@@ -88,7 +88,7 @@ export function toListJob(job: ListJobSource): ListJob {
 		last_date_to_apply: job.last_date_to_apply
 			? job.last_date_to_apply.toISOString().slice(0, 10)
 			: null,
-		supabase_file_path: job.supabase_file_path,
+		cloudflare_file_path: job.cloudflare_file_path,
 		application_online_address: job.application_online_address,
 		email: job.email,
 		url_web_title: job.url_web_title,

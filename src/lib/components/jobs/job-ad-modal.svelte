@@ -13,15 +13,15 @@
 	let {
 		open = $bindable(false),
 		title,
-		supabaseFilePath
+		cloudflareFilePath
 	}: {
 		open?: boolean;
 		title: string | null;
-		supabaseFilePath: string | null;
+		cloudflareFilePath: string | null;
 	} = $props();
 
-	const adUrl = $derived(getJobAdUrl(supabaseFilePath));
-	const adKind = $derived(getJobAdKind(supabaseFilePath));
+	const adUrl = $derived(getJobAdUrl(cloudflareFilePath));
+	const adKind = $derived(getJobAdKind(cloudflareFilePath));
 	const imageAlt = $derived(`${title ?? 'Job'} advertisement`);
 
 	let zoom = $state(1);

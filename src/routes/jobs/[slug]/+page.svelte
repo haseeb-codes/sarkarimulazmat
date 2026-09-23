@@ -43,8 +43,8 @@
 				? 'bg-status-closing-bg text-status-closing'
 				: 'bg-status-open-bg text-status-open'
 	);
-	const adUrl = $derived(getJobAdUrl(job.supabase_file_path));
-	const adKind = $derived(getJobAdKind(job.supabase_file_path));
+	const adUrl = $derived(getJobAdUrl(job.cloudflare_file_path));
+	const adKind = $derived(getJobAdKind(job.cloudflare_file_path));
 	const departmentHref = $derived(
 		job.department
 			? badgeFilterHref(job.department, undefined, 'department', page.url)

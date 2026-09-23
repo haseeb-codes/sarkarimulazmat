@@ -69,7 +69,7 @@
 		min_age: number | null;
 		max_age: number | null;
 		last_date_to_apply: string | Date | null;
-		supabase_file_path?: string | null;
+		cloudflare_file_path?: string | null;
 		application_online_address?: string | null;
 		email?: string | null;
 		url_web_title?: string | null;
@@ -145,11 +145,11 @@
 	);
 	const hasSalaryHref = $derived(mergeFilterFlagHref(page.url, "has_salary", sort));
 	const womenOrTransOnly = $derived(isWomenOrTransOnly(job.gender));
-	const adUrl = $derived(getJobAdUrl(job.supabase_file_path));
+	const adUrl = $derived(getJobAdUrl(job.cloudflare_file_path));
 	/** Candidate thumb path (`…_thumb.ext`); only shown after a non-blocking existence probe. */
 	const candidateThumbUrl = $derived(
-		getJobAdKind(job.supabase_file_path) === "image"
-			? getJobAdThumbUrl(job.supabase_file_path)
+		getJobAdKind(job.cloudflare_file_path) === "image"
+			? getJobAdThumbUrl(job.cloudflare_file_path)
 			: null,
 	);
 	/** Bumped when the shared ad-thumb cache updates so the resolved URL re-reads. */
@@ -518,7 +518,7 @@
 	<JobAdModal
 		bind:open={adOpen}
 		title={job.title}
-		supabaseFilePath={job.supabase_file_path ?? null}
+		cloudflareFilePath={job.cloudflare_file_path ?? null}
 	/>
 {/if}
 

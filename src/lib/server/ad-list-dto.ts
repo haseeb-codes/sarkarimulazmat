@@ -15,7 +15,7 @@ export type ListAd = {
 export type AdDetail = ListAd & {
 	ad_content: string | null;
 	ad_full_text_summary: string | null;
-	supabase_file_path: string | null;
+	cloudflare_file_path: string | null;
 };
 
 type ListAdSource = Pick<
@@ -61,13 +61,13 @@ export function toAdDetail(
 		| 'file_creation_date'
 		| 'ad_content'
 		| 'ad_full_text_summary'
-		| 'supabase_file_path'
+		| 'cloudflare_file_path'
 	>
 ): AdDetail {
 	return {
 		...toListAd(ad),
 		ad_content: ad.ad_content,
 		ad_full_text_summary: ad.ad_full_text_summary,
-		supabase_file_path: ad.supabase_file_path
+		cloudflare_file_path: ad.cloudflare_file_path
 	};
 }

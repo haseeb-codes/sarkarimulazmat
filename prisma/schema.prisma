@@ -187,7 +187,7 @@ model JobPostings {
   domiciled_ajk                       Int?
   domiciled_gb                        Int?
   domiciled_fata                      Int?
-  supabase_file_path                  String?
+  cloudflare_file_path                String?
   ad_date                             DateTime? @db.Date
   url_web_title                       String?
   is_active                           Float?
@@ -347,7 +347,7 @@ model Ads {
   file_creation_date   DateTime? @db.Date
   source_file          String?
   file_path            String?
-  supabase_file_path   String?
+  cloudflare_file_path String?
   vacancies            Int?
   posted_by            String?
   apply_within_days    Int?

@@ -21,7 +21,7 @@
 		)
 	);
 	const canonical = $derived(new URL(adDetailHref(ad.ad_slug), page.url.origin).href);
-	const adImageUrl = $derived(getJobAdUrl(ad.supabase_file_path));
+	const adImageUrl = $derived(getJobAdUrl(ad.cloudflare_file_path));
 
 	const jsonLd = $derived({
 		'@context': 'https://schema.org',
@@ -141,7 +141,7 @@
 		{/if}
 
 		<div class="flex flex-wrap gap-2">
-			{#if ad.supabase_file_path}
+			{#if ad.cloudflare_file_path}
 				<Button
 					type="button"
 					variant="outline"
@@ -189,10 +189,10 @@
 	</section>
 </article>
 
-{#if ad.supabase_file_path}
+{#if ad.cloudflare_file_path}
 	<JobAdModal
 		bind:open={adModalOpen}
 		title={ad.ad_headline}
-		supabaseFilePath={ad.supabase_file_path}
+		cloudflareFilePath={ad.cloudflare_file_path}
 	/>
 {/if}

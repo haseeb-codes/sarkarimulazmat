@@ -1221,16 +1221,16 @@ export function formatDateLabel(
 const AD_IMAGE_EXT = /\.(jpe?g|png|webp|gif)$/i;
 const AD_PDF_EXT = /\.pdf$/i;
 
-/** Public ad URL from `supabase_file_path` (jpg/png/webp/gif/pdf). */
-export function getJobAdUrl(supabaseFilePath: string | null | undefined): string | null {
-	const trimmed = supabaseFilePath?.trim();
+/** Public ad URL from `cloudflare_file_path` (jpg/png/webp/gif/pdf). */
+export function getJobAdUrl(cloudflareFilePath: string | null | undefined): string | null {
+	const trimmed = cloudflareFilePath?.trim();
 	return trimmed || null;
 }
 
 export function getJobAdKind(
-	supabaseFilePath: string | null | undefined
+	cloudflareFilePath: string | null | undefined
 ): 'image' | 'pdf' | 'other' | null {
-	const url = getJobAdUrl(supabaseFilePath);
+	const url = getJobAdUrl(cloudflareFilePath);
 	if (!url) return null;
 	if (AD_IMAGE_EXT.test(url)) return 'image';
 	if (AD_PDF_EXT.test(url)) return 'pdf';
@@ -1241,15 +1241,15 @@ export function getJobAdKind(
  * Job-card thumbnail URL: same path as the ad image with `_thumb` before the extension.
  * e.g. `university_of_gujrat.webp` → `university_of_gujrat_thumb.webp`
  */
-export function getJobAdThumbUrl(supabaseFilePath: string | null | undefined): string | null {
-	const url = getJobAdUrl(supabaseFilePath);
+export function getJobAdThumbUrl(cloudflareFilePath: string | null | undefined): string | null {
+	const url = getJobAdUrl(cloudflareFilePath);
 	if (!url || getJobAdKind(url) !== 'image') return null;
 	return url.replace(AD_IMAGE_EXT, '_thumb$&');
 }
 
 /** @deprecated Prefer getJobAdUrl */
-export function getJobAdImageUrl(supabaseFilePath: string | null | undefined): string | null {
-	return getJobAdUrl(supabaseFilePath);
+export function getJobAdImageUrl(cloudflareFilePath: string | null | undefined): string | null {
+	return getJobAdUrl(cloudflareFilePath);
 }
 
 export type JobApplyLink = {
