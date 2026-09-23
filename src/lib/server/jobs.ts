@@ -4,8 +4,7 @@ import { logSearch } from '$lib/server/search-log';
 import type { JobQueryTracking } from '$lib/server/request-context';
 import {
 	getJobCategoryPage,
-	getJobCategoryTags,
-	JOB_CATEGORY_COLUMNS
+	getJobCategoryTags
 } from '$lib/job-category-pages';
 import { getDomicileRegion, selectedDomicileRegions } from '$lib/domicile-regions';
 import { countJobCategoryJobs, buildJobCategoryTagWhere } from '$lib/server/job-category-jobs';
@@ -185,7 +184,7 @@ const BROWSE_COUNTS_TTL_MS = 5 * 60 * 1000;
 /** Short TTL for the default (unfiltered) homepage job list — speeds cold first visits after warm. */
 const DEFAULT_LIST_JOBS_TTL_MS = 60 * 1000;
 
-import { toListJobs, type ListJob } from '$lib/server/job-list-dto';
+import { LIST_JOB_SELECT, toListJobs, type ListJob } from '$lib/server/job-list-dto';
 
 type ListJobsResult = {
 	jobs: ListJob[];
@@ -199,37 +198,6 @@ export type ListJobsOptions = {
 	/** When set (e.g. infinite scroll), skip the expensive COUNT and reuse this total. */
 	knownTotal?: number;
 };
-
-/** Columns needed for list cards + tag chips — avoid selecting the full wide row. */
-const LIST_JOB_SELECT = {
-	row_id: true,
-	slug: true,
-	title: true,
-	department: true,
-	education_level: true,
-	project_program_name: true,
-	degree_area: true,
-	degrees: true,
-	grade: true,
-	place_of_posting: true,
-	domicile: true,
-	gender: true,
-	disability_quota: true,
-	collar: true,
-	donor_name: true,
-	salary: true,
-	min_age: true,
-	max_age: true,
-	ad_date: true,
-	last_date_to_apply: true,
-	cloudflare_file_path: true,
-	application_online_address: true,
-	email: true,
-	url_web_title: true,
-	file_creation_date: true,
-	salary_estimated: true,
-	...Object.fromEntries(JOB_CATEGORY_COLUMNS.map((column) => [column, true]))
-} as const satisfies Prisma.JobPostingsSelect;
 
 let defaultListJobsCache: { key: string; data: ListJobsResult; expiresAt: number } | null = null;
 const defaultListJobsInflight = new Map<string, Promise<ListJobsResult>>();
@@ -456,10 +424,7 @@ const SEARCHABLE_TEXT_FIELDS = [
 	'degrees',
 	'degree_area',
 	'donor_name',
-	'gender',
-	'application_online_address',
-	'application_postal_address',
-	'notes'
+	'application_postal_address'
 ] as const satisfies readonly (keyof Prisma.JobPostingsWhereInput)[];
 
 let filterOptionsCache: { data: FilterOptions; expiresAt: number } | null = null;
@@ -1017,101 +982,6 @@ function buildOrderBy(sort: JobSort): Prisma.JobPostingsOrderByWithRelationInput
 	];
 }
 
-/** True when phrase (or all tokens) appears in a text field — mirrors keyword WHERE matching. */
-function textFieldMatches(value: string | null | undefined, phrase: string): boolean {
-	if (!value) return false;
-	const hay = value.toLowerCase();
-	const needle = phrase.trim().toLowerCase();
-	if (!needle) return false;
-	if (hay.includes(needle)) return true;
-
-	const tokens = needle.split(/\s+/).filter(Boolean);
-	if (tokens.length <= 1) return false;
-	return tokens.every((token) => hay.includes(token));
-}
-
-/**
- * Lower is better: title → department → project/program → other searchable fields.
- * Call only for rows that already matched the keyword WHERE clause.
- */
-function searchRelevanceRank(
-	job: {
-		title: string | null;
-		department: string | null;
-		project_program_name: string | null;
-	},
-	phrase: string
-): number {
-	if (textFieldMatches(job.title, phrase)) return 1;
-	if (textFieldMatches(job.department, phrase)) return 2;
-	if (textFieldMatches(job.project_program_name, phrase)) return 3;
-	return 4;
-}
-
-function compareNullableDates(
-	a: Date | null | undefined,
-	b: Date | null | undefined,
-	direction: 'asc' | 'desc'
-): number {
-	if (a == null && b == null) return 0;
-	if (a == null) return 1; // nulls last
-	if (b == null) return -1;
-	const diff = a.getTime() - b.getTime();
-	return direction === 'asc' ? diff : -diff;
-}
-
-function compareNullableNumbers(
-	a: number | null | undefined,
-	b: number | null | undefined,
-	direction: 'asc' | 'desc'
-): number {
-	if (a == null && b == null) return 0;
-	if (a == null) return 1; // nulls last
-	if (b == null) return -1;
-	const diff = a - b;
-	return direction === 'asc' ? diff : -diff;
-}
-
-function compareJobsBySort(
-	a: {
-		row_id: number | null;
-		ad_date: Date | null;
-		file_creation_date: Date | null;
-		last_date_to_apply: Date | null;
-		salary_estimated: number | null;
-	},
-	b: {
-		row_id: number | null;
-		ad_date: Date | null;
-		file_creation_date: Date | null;
-		last_date_to_apply: Date | null;
-		salary_estimated: number | null;
-	},
-	sort: JobSort
-): number {
-	if (sort === 'closing_soon') {
-		const byClosing = compareNullableDates(a.last_date_to_apply, b.last_date_to_apply, 'asc');
-		if (byClosing !== 0) return byClosing;
-	} else if (sort === 'salary') {
-		const bySalary = compareNullableNumbers(a.salary_estimated, b.salary_estimated, 'desc');
-		if (bySalary !== 0) return bySalary;
-	} else {
-		const byAd = compareNullableDates(a.ad_date, b.ad_date, 'desc');
-		if (byAd !== 0) return byAd;
-		const byFile = compareNullableDates(a.file_creation_date, b.file_creation_date, 'desc');
-		if (byFile !== 0) return byFile;
-	}
-	return (b.row_id ?? 0) - (a.row_id ?? 0);
-}
-
-/** Prefer global `q`, else drawer `keyword` — used only for ranking matched rows. */
-function searchRankingPhrase(filters: JobFilters): string | null {
-	const q = filters.q?.trim();
-	if (q) return q;
-	const keyword = filters.keyword?.trim();
-	return keyword || null;
-}
-
 function maybeLogJobSearch(
 	filters: JobFilters,
 	result: ListJobsResult,
@@ -1125,22 +995,7 @@ function maybeLogJobSearch(
 
 /** Total matching jobs for the current filters — independent of pagination / row fetch. */
 export async function countJobs(filters: JobFilters): Promise<number> {
-	const where = buildJobWhere(filters);
-	const rankingPhrase = searchRankingPhrase(filters);
-
-	if (rankingPhrase) {
-		const candidates = await db.jobPostings.findMany({
-			where,
-			select: {
-				title: true,
-				department: true,
-				project_program_name: true
-			}
-		});
-		return candidates.length;
-	}
-
-	return db.jobPostings.count({ where });
+	return db.jobPostings.count({ where: buildJobWhere(filters) });
 }
 
 export async function listJobs(
@@ -1187,68 +1042,9 @@ async function queryListJobs(
 ): Promise<ListJobsResult> {
 	const where = buildJobWhere(filters);
 	const skip = (filters.page - 1) * filters.pageSize;
-	const rankingPhrase = searchRankingPhrase(filters);
 
-	// Keyword search: rank title → department → project/program → other, then apply sort.
-	if (rankingPhrase) {
-		const candidates = await db.jobPostings.findMany({
-			where,
-			select: {
-				row_id: true,
-				title: true,
-				department: true,
-				project_program_name: true,
-				ad_date: true,
-				file_creation_date: true,
-				last_date_to_apply: true,
-				salary_estimated: true
-			}
-		});
-
-		const ranked = candidates
-			.filter((job): job is typeof job & { row_id: number } => job.row_id != null)
-			.sort((a, b) => {
-				const byRelevance =
-					searchRelevanceRank(a, rankingPhrase) - searchRelevanceRank(b, rankingPhrase);
-				if (byRelevance !== 0) return byRelevance;
-				return compareJobsBySort(a, b, filters.sort);
-			});
-
-		const total = ranked.length;
-		const pageIds = ranked.slice(skip, skip + filters.pageSize).map((job) => job.row_id);
-
-		if (!pageIds.length) {
-			return {
-				jobs: [],
-				total,
-				page: filters.page,
-				pageSize: filters.pageSize,
-				totalPages: Math.max(1, Math.ceil(total / filters.pageSize))
-			};
-		}
-
-		const pageJobs = await db.jobPostings.findMany({
-			where: { row_id: { in: pageIds } },
-			select: LIST_JOB_SELECT
-		});
-		const byId = new Map(
-			pageJobs
-				.filter((job): job is typeof job & { row_id: number } => job.row_id != null)
-				.map((job) => [job.row_id, job])
-		);
-		const jobs = pageIds
-			.map((id) => byId.get(id))
-			.filter((job): job is NonNullable<typeof job> & { row_id: number } => job != null);
-
-		return {
-			jobs: toListJobs(jobs),
-			total,
-			page: filters.page,
-			pageSize: filters.pageSize,
-			totalPages: Math.max(1, Math.ceil(total / filters.pageSize))
-		};
-	}
-
+	// Always paginate in Postgres. Loading all keyword matches into the Worker for
+	// in-memory relevance ranking previously exceeded Cloudflare CPU/memory limits (1102).
 	const knownTotal =
 		options?.knownTotal != null &&
 		Number.isFinite(options.knownTotal) &&
@@ -1377,14 +1173,16 @@ export async function getFilterOptions(): Promise<FilterOptions> {
 				AND: [IS_ACTIVE_JOB, { grade_derived: { not: null } }]
 			},
 			select: { grade_derived: true },
-			distinct: ['grade_derived']
+			distinct: ['grade_derived'],
+			take: 200
 		}),
 		db.jobPostings.findMany({
 			where: {
 				AND: [IS_ACTIVE_JOB, { domicile: { not: null } }]
 			},
 			select: { domicile: true },
-			distinct: ['domicile']
+			distinct: ['domicile'],
+			take: 200
 		}),
 		db.jobPostings.aggregate({
 			where: {
@@ -1466,13 +1264,13 @@ export async function getPostedOnDates(): Promise<string[]> {
 		where: {
 			AND: [IS_ACTIVE_JOB, { ad_date: { not: null } }]
 		},
-		orderBy: { ad_date: 'desc' }
+		orderBy: { ad_date: 'desc' },
+		take: 14
 	});
 
 	const data = rows
 		.map((row) => toDateKey(row.ad_date))
-		.filter((key): key is string => key != null)
-		.slice(0, 14);
+		.filter((key): key is string => key != null);
 
 	postedOnDatesCache = { data, expiresAt: now + FILTER_OPTIONS_TTL_MS };
 	return data;
@@ -1553,7 +1351,8 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 					AND: [browseWhere, { ad_date: { not: null } }]
 				},
 				_count: { _all: true },
-				orderBy: { ad_date: 'desc' }
+				orderBy: { ad_date: 'desc' },
+				take: 14
 			})
 			.catch(() => [] as { ad_date: Date | null; _count: { _all: number } }[]),
 		db.jobPostings
@@ -1563,7 +1362,8 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 					AND: [browseWhere, { posted_by: { not: null } }]
 				},
 				_count: { _all: true },
-				orderBy: { _count: { posted_by: 'desc' } }
+				orderBy: { _count: { posted_by: 'desc' } },
+				take: FILTER_OPTIONS_CAP
 			})
 			.catch(() => [] as { posted_by: string | null; _count: { _all: number } }[]),
 		db.jobPostings
@@ -1573,7 +1373,8 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 					AND: [browseWhere, { donor_name: { not: null } }]
 				},
 				_count: { _all: true },
-				orderBy: { _count: { donor_name: 'desc' } }
+				orderBy: { _count: { donor_name: 'desc' } },
+				take: FILTER_OPTIONS_CAP
 			})
 			.catch(() => [] as { donor_name: string | null; _count: { _all: number } }[])
 	]);
@@ -1688,11 +1489,20 @@ export async function getPortalJobCounts(): Promise<PortalJobCount[]> {
 		return portalCountsCache.data;
 	}
 
-	const data = await Promise.all(
-		PORTAL_OPTIONS.map(async (label) => ({
-			label,
-			count: await countJobsMatching({ portal: label })
-		}))
+	const data: PortalJobCount[] = new Array(PORTAL_OPTIONS.length);
+	const concurrency = 2;
+	let next = 0;
+	await Promise.all(
+		Array.from({ length: Math.min(concurrency, PORTAL_OPTIONS.length) }, async () => {
+			while (next < PORTAL_OPTIONS.length) {
+				const i = next++;
+				const label = PORTAL_OPTIONS[i]!;
+				data[i] = {
+					label,
+					count: await countJobsMatching({ portal: label })
+				};
+			}
+		})
 	);
 
 	portalCountsCache = { data, expiresAt: now + BROWSE_COUNTS_TTL_MS };

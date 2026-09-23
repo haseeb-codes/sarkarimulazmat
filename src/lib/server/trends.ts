@@ -158,11 +158,14 @@ export async function getGradeDerivedCounts(): Promise<TrendPoint[]> {
  * Active jobs counted by education_level after splitting comma-separated values.
  */
 export async function getEducationLevelCounts(): Promise<TrendPoint[]> {
+	// Cap the sample so we never pull every active job's education_level into the Worker.
 	const rows = await db.jobPostings.findMany({
 		where: {
 			AND: [IS_ACTIVE_JOB, { education_level: { not: null } }]
 		},
-		select: { education_level: true }
+		select: { education_level: true },
+		take: 5000,
+		orderBy: { row_id: 'desc' }
 	});
 
 	const counts = new Map<string, { label: string; count: number }>();
@@ -189,7 +192,8 @@ export async function getDonorNameCounts(): Promise<TrendPoint[]> {
 			AND: [IS_ACTIVE_JOB, { donor_name: { not: null } }]
 		},
 		_count: { _all: true },
-		orderBy: { _count: { donor_name: 'desc' } }
+		orderBy: { _count: { donor_name: 'desc' } },
+		take: 50
 	});
 
 	return rows

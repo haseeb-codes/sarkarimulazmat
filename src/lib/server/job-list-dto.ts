@@ -1,9 +1,44 @@
 import {
 	getJobCategoryTagsForJob,
+	JOB_CATEGORY_COLUMNS,
 	type JobCategoryColumn,
 	type JobCategoryTagRef
 } from '$lib/job-category-pages';
-import type { JobPostings } from '$lib/server/generated/prisma/client';
+import type { JobPostings, Prisma } from '$lib/server/generated/prisma/client';
+
+/**
+ * Narrow select for list cards / API / infinite scroll.
+ * Avoid selecting the full wide `JobPostings` row (notes, flags, etc.).
+ */
+export const LIST_JOB_SELECT = {
+	row_id: true,
+	slug: true,
+	title: true,
+	department: true,
+	education_level: true,
+	project_program_name: true,
+	degree_area: true,
+	degrees: true,
+	grade: true,
+	place_of_posting: true,
+	domicile: true,
+	gender: true,
+	disability_quota: true,
+	collar: true,
+	donor_name: true,
+	salary: true,
+	min_age: true,
+	max_age: true,
+	ad_date: true,
+	last_date_to_apply: true,
+	cloudflare_file_path: true,
+	application_online_address: true,
+	email: true,
+	url_web_title: true,
+	file_creation_date: true,
+	salary_estimated: true,
+	...Object.fromEntries(JOB_CATEGORY_COLUMNS.map((column) => [column, true]))
+} as const satisfies Prisma.JobPostingsSelect;
 
 /** Public job shape for browse lists, API, and SvelteKit hydration — no internal DB fields. */
 export type ListJob = {

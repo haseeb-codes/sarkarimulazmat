@@ -42,21 +42,20 @@ export async function loadSocialJobImageData(
 	const requestedPage = parseSocialImagePage(pageParam);
 	const config = SOCIAL_IMAGE_FORMATS[format];
 
-	const { jobs, updatedAt } = await loadJobCategoryJobs(category);
-	const totalPages = Math.max(1, Math.ceil(jobs.length / config.jobsPerPage));
-	const page = Math.min(requestedPage, totalPages);
-	const start = (page - 1) * config.jobsPerPage;
-	const slice = jobs.slice(start, start + config.jobsPerPage);
+	const result = await loadJobCategoryJobs(category, {
+		page: requestedPage,
+		pageSize: config.jobsPerPage
+	});
 
 	return {
 		category,
 		label: getJobCategoryTagLabel(slug),
-		jobs: slice,
-		totalJobs: jobs.length,
+		jobs: result.jobs,
+		totalJobs: result.total,
 		format,
-		page,
-		totalPages,
-		updatedAt,
+		page: result.page,
+		totalPages: result.totalPages,
+		updatedAt: result.updatedAt,
 		listUrl: `${SITE_HREF}/${category.slug}`,
 		width: config.width,
 		height: config.height

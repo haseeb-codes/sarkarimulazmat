@@ -6,7 +6,7 @@ import {
 	HOME_PAGE_TAG_SLUGS,
 	type JobCategoryPageDef
 } from '$lib/job-category-pages';
-import { toListJobs, type ListJob } from '$lib/server/job-list-dto';
+import { toListJobs, LIST_JOB_SELECT, type ListJob } from '$lib/server/job-list-dto';
 import { toDateKey } from '$lib/jobs-utils';
 
 export type TagJobCount = {
@@ -17,6 +17,9 @@ export type TagJobCount = {
 
 const TOP_TAGS_TTL_MS = 5 * 60 * 1000;
 let topTagsCache: { data: TagJobCount[]; expiresAt: number } | null = null;
+
+/** Safety cap if a caller forgets pagination — never load an unbounded category into the Worker. */
+const MAX_UNPAGED_CATEGORY_JOBS = 100;
 
 function startOfTodayUtc(): Date {
 	const today = new Date();
@@ -354,7 +357,8 @@ export async function loadJobCategoryJobs(
 			where,
 			orderBy,
 			skip,
-			take: pageSize
+			take: pageSize,
+			select: LIST_JOB_SELECT
 		});
 
 		return {
@@ -370,7 +374,9 @@ export async function loadJobCategoryJobs(
 
 	const rawJobs = await db.jobPostings.findMany({
 		where,
-		orderBy
+		orderBy,
+		take: MAX_UNPAGED_CATEGORY_JOBS,
+		select: LIST_JOB_SELECT
 	});
 
 	return {

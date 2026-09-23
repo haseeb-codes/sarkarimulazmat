@@ -293,12 +293,27 @@ export async function getTopJobInterestKeywords(limit = 15): Promise<TrendPoint[
 	}));
 }
 
-export async function getSearchKeywordCounts(limit = 15): Promise<TrendPoint[]> {
-	const recent = await db.searchLog.findMany({
+const SEARCH_LOG_SAMPLE_TTL_MS = 60 * 1000;
+const SEARCH_LOG_SAMPLE_SIZE = 2000;
+let searchLogFiltersCache: { rows: { filters: unknown }[]; expiresAt: number } | null = null;
+
+/** One shared sample for admin keyword/filter rollups — avoids 3×2000-row reads per dashboard load. */
+async function loadRecentSearchLogFilters(): Promise<{ filters: unknown }[]> {
+	const now = Date.now();
+	if (searchLogFiltersCache && searchLogFiltersCache.expiresAt > now) {
+		return searchLogFiltersCache.rows;
+	}
+	const rows = await db.searchLog.findMany({
 		select: { filters: true },
 		orderBy: { created_at: 'desc' },
-		take: 2000
+		take: SEARCH_LOG_SAMPLE_SIZE
 	});
+	searchLogFiltersCache = { rows, expiresAt: now + SEARCH_LOG_SAMPLE_TTL_MS };
+	return rows;
+}
+
+export async function getSearchKeywordCounts(limit = 15): Promise<TrendPoint[]> {
+	const recent = await loadRecentSearchLogFilters();
 
 	const counts = new Map<string, number>();
 	for (const row of recent) {
@@ -316,11 +331,7 @@ export async function getSearchKeywordCounts(limit = 15): Promise<TrendPoint[]> 
 
 /** How often each filter category appears across recent search logs. */
 export async function getAppliedFilterCategoryCounts(limit = 15): Promise<TrendPoint[]> {
-	const recent = await db.searchLog.findMany({
-		select: { filters: true },
-		orderBy: { created_at: 'desc' },
-		take: 2000
-	});
+	const recent = await loadRecentSearchLogFilters();
 
 	const counts = new Map<string, number>();
 	for (const row of recent) {
@@ -341,11 +352,7 @@ export async function getAppliedFilterCategoryCounts(limit = 15): Promise<TrendP
 
 /** Most common concrete filter values (chip labels) across recent searches. */
 export async function getTopAppliedFilterValues(limit = 15): Promise<TrendPoint[]> {
-	const recent = await db.searchLog.findMany({
-		select: { filters: true },
-		orderBy: { created_at: 'desc' },
-		take: 2000
-	});
+	const recent = await loadRecentSearchLogFilters();
 
 	const counts = new Map<string, number>();
 	for (const row of recent) {
