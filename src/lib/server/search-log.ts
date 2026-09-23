@@ -1,4 +1,5 @@
-import db, { deferDb } from '$lib/server/db';
+import { deferDb } from '$lib/server/db';
+import { insertSearchLog } from '$lib/server/analytics-raw';
 import { jobFiltersSnapshot } from '$lib/server/filters-snapshot';
 import type { JobFilters } from '$lib/server/jobs';
 import { isLikelyBot, type JobQueryTracking } from '$lib/server/request-context';
@@ -22,20 +23,18 @@ export function logSearch(
 	if (isLikelyBot(tracking.userAgent)) return;
 
 	deferDb(() =>
-		db.searchLog.create({
-			data: {
-				visitor_id: tracking.visitorId ?? null,
-				user_id: tracking.userId ?? null,
-				ip_address: tracking.ipAddress ?? null,
-				path: tracking.path,
-				user_agent: tracking.userAgent ?? null,
-				browser: tracking.browser ?? null,
-				browser_version: tracking.browserVersion ?? null,
-				os: tracking.os ?? null,
-				device_type: tracking.deviceType ?? null,
-				filters: filtersToLogPayload(filters),
-				result_count: resultCount
-			}
+		insertSearchLog({
+			visitorId: tracking.visitorId ?? null,
+			userId: tracking.userId ?? null,
+			ipAddress: tracking.ipAddress ?? null,
+			path: tracking.path,
+			userAgent: tracking.userAgent ?? null,
+			browser: tracking.browser ?? null,
+			browserVersion: tracking.browserVersion ?? null,
+			os: tracking.os ?? null,
+			deviceType: tracking.deviceType ?? null,
+			filters: filtersToLogPayload(filters),
+			resultCount
 		})
 	);
 }

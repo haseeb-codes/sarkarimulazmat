@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { Pool, type QueryResultRow } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '$lib/server/generated/prisma/client';
 import { env } from '$env/dynamic/private';
@@ -10,7 +11,10 @@ type DbStore = {
 	pending: DeferredTask[];
 	waitUntil?: WaitUntil;
 	connectionString?: string;
+	/** Lazy — only created when something touches the Prisma proxy. */
 	prisma?: PrismaClient;
+	/** Lazy — only created when `query` / `execute` run. */
+	pool?: Pool;
 };
 
 const dbAls = new AsyncLocalStorage<DbStore>();
@@ -19,6 +23,8 @@ const globalForDb = globalThis as unknown as {
 	/** Local/dev only — never reuse across Cloudflare Worker requests. */
 	devPrisma?: PrismaClient;
 	devPrismaConnectionString?: string;
+	devPool?: Pool;
+	devPoolConnectionString?: string;
 	boundDatabaseUrl?: string;
 };
 
@@ -72,15 +78,74 @@ export function databaseConnectionSource(
 	return 'none';
 }
 
+function requireConnectionString(store?: DbStore): string {
+	const connectionString = resolveDatabaseUrl(store?.connectionString);
+	if (!connectionString) {
+		throw new Error(
+			'DATABASE_URL is not configured. Bind Hyperdrive or set DATABASE_URL in Cloudflare Pages → Settings → Variables and Secrets (Production).'
+		);
+	}
+	return connectionString;
+}
+
+function createPool(connectionString: string): Pool {
+	return new Pool({
+		connectionString,
+		max: 1,
+		connectionTimeoutMillis: 60_000,
+		idleTimeoutMillis: 5_000,
+		allowExitOnIdle: true
+	});
+}
+
+/**
+ * Request-scoped `pg` pool. Prefer this over Prisma on hot paths so the Worker
+ * never loads Prisma's Wasm query engine for that request.
+ */
+export function getPool(): Pool {
+	const store = dbAls.getStore();
+	if (store?.pool) return store.pool;
+
+	const connectionString = requireConnectionString(store);
+
+	if (store) {
+		store.pool = createPool(connectionString);
+		return store.pool;
+	}
+
+	if (globalForDb.devPool && globalForDb.devPoolConnectionString === connectionString) {
+		return globalForDb.devPool;
+	}
+
+	const pool = createPool(connectionString);
+	globalForDb.devPool = pool;
+	globalForDb.devPoolConnectionString = connectionString;
+	return pool;
+}
+
+/** Parameterized SELECT — returns rows. Does not create a Prisma client. */
+export async function query<T extends QueryResultRow = QueryResultRow>(
+	text: string,
+	params: unknown[] = []
+): Promise<T[]> {
+	const result = await getPool().query<T>(text, params);
+	return result.rows;
+}
+
+/** Parameterized INSERT/UPDATE/DELETE — returns affected row count. */
+export async function execute(text: string, params: unknown[] = []): Promise<number> {
+	const result = await getPool().query(text, params);
+	return result.rowCount ?? 0;
+}
+
 /**
  * Hyperdrive already pools at the network layer. Keep the Worker-side pool tiny.
  * Creating a new client per request is the Cloudflare-recommended pattern.
  */
-function createClient(connectionString: string): PrismaClient {
+function createPrismaClient(connectionString: string): PrismaClient {
 	const adapter = new PrismaPg({
 		connectionString,
 		max: 1,
-		// Neon compute can be cold after idle; allow time to wake.
 		connectionTimeoutMillis: 60_000,
 		idleTimeoutMillis: 5_000,
 		allowExitOnIdle: true
@@ -88,29 +153,22 @@ function createClient(connectionString: string): PrismaClient {
 	return new PrismaClient({ adapter });
 }
 
-function getClient(): PrismaClient {
+function getPrismaClient(): PrismaClient {
 	const store = dbAls.getStore();
 	if (store?.prisma) return store.prisma;
 
-	const connectionString = resolveDatabaseUrl(store?.connectionString);
-	if (!connectionString) {
-		throw new Error(
-			'DATABASE_URL is not configured. Bind Hyperdrive or set DATABASE_URL in Cloudflare Pages → Settings → Variables and Secrets (Production).'
-		);
-	}
+	const connectionString = requireConnectionString(store);
 
-	// Request-scoped client (Cloudflare Workers / withDb).
 	if (store) {
-		store.prisma = createClient(connectionString);
+		store.prisma = createPrismaClient(connectionString);
 		return store.prisma;
 	}
 
-	// Local scripts / rare paths outside withDb — reuse one Node process client.
 	if (globalForDb.devPrisma && globalForDb.devPrismaConnectionString === connectionString) {
 		return globalForDb.devPrisma;
 	}
 
-	const prisma = createClient(connectionString);
+	const prisma = createPrismaClient(connectionString);
 	globalForDb.devPrisma = prisma;
 	globalForDb.devPrismaConnectionString = connectionString;
 	return prisma;
@@ -150,10 +208,16 @@ async function flushAndClose(store: DbStore): Promise<void> {
 	if (prisma) {
 		await prisma.$disconnect().catch(() => undefined);
 	}
+
+	const pool = store.pool;
+	store.pool = undefined;
+	if (pool) {
+		await pool.end().catch(() => undefined);
+	}
 }
 
 /**
- * Bind Hyperdrive for this request and create a request-scoped Prisma client.
+ * Bind Hyperdrive for this request. Prisma / pg clients are created lazily on first use.
  * Do not reuse pg pools across Worker requests — stale sockets hang for ~timeout
  * then 500 (seen as "load more" failing after a successful first page).
  */
@@ -189,11 +253,11 @@ export async function withDb<T>(
 
 /**
  * Default export keeps working for existing `import db from '$lib/server/db'`.
- * The proxy creates the client lazily after runtime environment variables load.
+ * The proxy creates the Prisma client lazily after runtime environment variables load.
  */
 const db = new Proxy({} as PrismaClient, {
 	get(_target, prop, _receiver) {
-		const client = getClient();
+		const client = getPrismaClient();
 		const value = Reflect.get(client, prop, client);
 		if (typeof value === 'function') {
 			return value.bind(client);

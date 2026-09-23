@@ -3,9 +3,9 @@ import { isHttpError, isRedirect, redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { env } from '$env/dynamic/private';
 import { handle as authHandle } from './auth';
-import db, { bindDatabaseUrl, deferDb, resolveDatabaseUrl, withDb } from '$lib/server/db';
+import { bindDatabaseUrl, deferDb, resolveDatabaseUrl, withDb } from '$lib/server/db';
+import { insertPageView, linkVisitorToUserRaw, upsertVisitor } from '$lib/server/analytics-raw';
 import { parseClientDevice, shouldSkipVisitorTracking } from '$lib/server/request-context';
-import { linkVisitorToUser } from '$lib/server/user-profile';
 import {
 	isAdminLoginPath,
 	isAdminPath,
@@ -152,23 +152,13 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 	const query = event.url.search || null;
 	const referrer = event.request.headers.get('referer') || null;
 	deferDb(async () => {
-		await db.visitor.upsert({
-			where: { id: visitorId },
-			create: { id: visitorId, ip_address: ip },
-			update: {
-				last_seen: new Date(),
-				visit_count: { increment: 1 },
-				ip_address: ip
-			}
-		});
-		await db.pageView.create({
-			data: {
-				visitor_id: visitorId,
-				ip_address: ip,
-				path,
-				query,
-				referrer
-			}
+		await upsertVisitor(visitorId, ip);
+		await insertPageView({
+			visitorId,
+			ipAddress: ip,
+			path,
+			query,
+			referrer
 		});
 	});
 
@@ -192,7 +182,7 @@ const linkVisitorHandle: Handle = async ({ event, resolve }) => {
 	if (session?.user?.id && event.locals.visitorId && !isAdminPath(event.url.pathname)) {
 		const visitorId = event.locals.visitorId;
 		const userId = session.user.id;
-		deferDb(() => linkVisitorToUser(visitorId, userId));
+		deferDb(() => linkVisitorToUserRaw(visitorId, userId));
 	}
 	return resolve(event);
 };

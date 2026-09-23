@@ -11,7 +11,13 @@ import { buildJobCategoryTagWhere, getTagCountsBySlugs } from '$lib/server/job-c
 import { DEGREE_SPECIALIZATIONS } from '$lib/degree-specializations';
 import { PORTAL_OPTIONS } from '$lib/filter-static-options';
 import { JOB_PORTAL_BY_LABEL } from '$lib/job-portals';
-import { LIST_JOB_SELECT, toListJobs, type ListJob } from '$lib/server/job-list-dto';
+import { toListJobs, type ListJob } from '$lib/server/job-list-dto';
+import { query } from '$lib/server/db';
+import {
+	buildJobOrderBySql,
+	buildJobWhereSql,
+	LIST_JOB_SQL_COLUMNS
+} from '$lib/server/job-where-sql';
 import {
 	countActiveMultiValueParts,
 	distinctActiveMultiValueParts,
@@ -1000,20 +1006,6 @@ export function buildJobWhere(filters: JobFilters): Prisma.JobPostingsWhereInput
 	return { AND: and };
 }
 
-function buildOrderBy(sort: JobSort): Prisma.JobPostingsOrderByWithRelationInput[] {
-	if (sort === 'closing_soon') {
-		return [{ last_date_to_apply: { sort: 'asc', nulls: 'last' } }, { row_id: 'desc' }];
-	}
-	if (sort === 'salary') {
-		return [{ salary_estimated: { sort: 'desc', nulls: 'last' } }, { row_id: 'desc' }];
-	}
-	return [
-		{ ad_date: { sort: 'desc', nulls: 'last' } },
-		{ file_creation_date: { sort: 'desc', nulls: 'last' } },
-		{ row_id: 'desc' }
-	];
-}
-
 function maybeLogJobSearch(
 	filters: JobFilters,
 	result: ListJobsResult,
@@ -1027,7 +1019,12 @@ function maybeLogJobSearch(
 
 /** Total matching jobs for the current filters — independent of pagination / row fetch. */
 export async function countJobs(filters: JobFilters): Promise<number> {
-	return db.jobPostings.count({ where: buildJobWhere(filters) });
+	const { whereSql, params } = buildJobWhereSql(filters);
+	const rows = await query<{ count: number | string }>(
+		`SELECT COUNT(*)::int AS count FROM "JobPostings" ${whereSql}`,
+		params
+	);
+	return Number(rows[0]?.count ?? 0);
 }
 
 export async function listJobs(
@@ -1035,14 +1032,21 @@ export async function listJobs(
 	tracking?: JobQueryTracking,
 	options?: ListJobsOptions
 ): Promise<ListJobsResult> {
-	const where = buildJobWhere(filters);
-	const whereKey = JSON.stringify(where);
-	const pageKey = `page=${filters.page}|pageSize=${filters.pageSize}|sort=${filters.sort}|where=${whereKey}`;
+	const { whereSql, params } = buildJobWhereSql(filters);
+	const whereKey = JSON.stringify({ whereSql, params });
+	const pageKey = `page=${filters.page}|pageSize=${filters.pageSize}|sort=${filters.sort}|${whereKey}`;
 	const knownTotal = normalizeKnownTotal(options?.knownTotal);
 
 	const [jobs, total] = await Promise.all([
-		cachedValue(listPageCache, pageKey, () => queryListPage(filters, where)),
-		knownTotal ?? cachedValue(listCountCache, whereKey, () => db.jobPostings.count({ where }))
+		cachedValue(listPageCache, pageKey, () => queryListPage(filters, whereSql, params)),
+		knownTotal ??
+			cachedValue(listCountCache, whereKey, async () => {
+				const rows = await query<{ count: number | string }>(
+					`SELECT COUNT(*)::int AS count FROM "JobPostings" ${whereSql}`,
+					params
+				);
+				return Number(rows[0]?.count ?? 0);
+			})
 	]);
 
 	const result: ListJobsResult = {
@@ -1058,22 +1062,32 @@ export async function listJobs(
 
 async function queryListPage(
 	filters: JobFilters,
-	where: Prisma.JobPostingsWhereInput
+	whereSql: string,
+	whereParams: unknown[]
 ): Promise<ListJob[]> {
 	// Always paginate in Postgres. Loading all keyword matches into the Worker for
 	// in-memory relevance ranking previously exceeded Cloudflare CPU/memory limits (1102).
-	const rawJobs = await db.jobPostings.findMany({
-		where,
-		orderBy: buildOrderBy(filters.sort),
-		skip: (filters.page - 1) * filters.pageSize,
-		take: filters.pageSize,
-		select: LIST_JOB_SELECT
-	});
+	const limit = filters.pageSize;
+	const offset = (filters.page - 1) * filters.pageSize;
+	const orderBy = buildJobOrderBySql(filters.sort);
+	const params = [...whereParams, limit, offset];
+	const limitPh = `$${whereParams.length + 1}`;
+	const offsetPh = `$${whereParams.length + 2}`;
+
+	const rawJobs = await query<Record<string, unknown>>(
+		`SELECT ${LIST_JOB_SQL_COLUMNS}
+		 FROM "JobPostings"
+		 ${whereSql}
+		 ${orderBy}
+		 LIMIT ${limitPh} OFFSET ${offsetPh}`,
+		params
+	);
 
 	const jobs = rawJobs.filter(
-		(job): job is (typeof rawJobs)[number] & { row_id: number } => job.row_id != null
+		(job): job is Record<string, unknown> & { row_id: number; slug: string } =>
+			job.row_id != null && typeof job.slug === 'string'
 	);
-	return toListJobs(jobs);
+	return toListJobs(jobs as unknown as Parameters<typeof toListJobs>[0]);
 }
 
 export async function getJobBySlug(slug: string) {

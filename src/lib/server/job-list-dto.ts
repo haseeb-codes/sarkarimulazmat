@@ -4,7 +4,7 @@ import {
 	type JobCategoryColumn,
 	type JobCategoryTagRef
 } from '$lib/job-category-pages';
-import type { JobPostings, Prisma } from '$lib/server/generated/prisma/client';
+import type { Prisma } from '$lib/server/generated/prisma/client';
 
 /**
  * Narrow select for list cards / API / infinite scroll.
@@ -70,34 +70,41 @@ export type ListJob = {
 	tags: JobCategoryTagRef[];
 };
 
-type ListJobSource = Pick<
-	JobPostings,
-	| 'row_id'
-	| 'slug'
-	| 'title'
-	| 'department'
-	| 'education_level'
-	| 'project_program_name'
-	| 'degree_area'
-	| 'degrees'
-	| 'grade'
-	| 'place_of_posting'
-	| 'domicile'
-	| 'gender'
-	| 'disability_quota'
-	| 'collar'
-	| 'donor_name'
-	| 'salary'
-	| 'min_age'
-	| 'max_age'
-	| 'ad_date'
-	| 'last_date_to_apply'
-	| 'cloudflare_file_path'
-	| 'application_online_address'
-	| 'email'
-	| 'url_web_title'
-> &
-	Partial<Record<JobCategoryColumn, number | null>> & { row_id: number };
+type ListJobSource = {
+	row_id: number;
+	slug: string;
+	title: string | null;
+	department: string | null;
+	education_level: string | null;
+	project_program_name: string | null;
+	degree_area: string | null;
+	degrees: string | null;
+	grade: string | null;
+	place_of_posting: string | null;
+	domicile: string | null;
+	gender: string | null;
+	disability_quota: boolean | null;
+	collar: string | null;
+	donor_name: string | null;
+	salary: number | null;
+	min_age: number | null;
+	max_age: number | null;
+	ad_date: string | Date | null;
+	last_date_to_apply: string | Date | null;
+	cloudflare_file_path: string | null;
+	application_online_address: string | null;
+	email: string | null;
+	url_web_title: string | null;
+} & Partial<Record<JobCategoryColumn, number | null>>;
+
+function toDateOnly(value: string | Date | null | undefined): string | null {
+	if (value == null) return null;
+	if (value instanceof Date) {
+		return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+	}
+	const s = String(value);
+	return s.length >= 10 ? s.slice(0, 10) : s || null;
+}
 
 export function toListJob(job: ListJobSource): ListJob {
 	return {
@@ -119,10 +126,8 @@ export function toListJob(job: ListJobSource): ListJob {
 		salary: job.salary,
 		min_age: job.min_age,
 		max_age: job.max_age,
-		ad_date: job.ad_date ? job.ad_date.toISOString().slice(0, 10) : null,
-		last_date_to_apply: job.last_date_to_apply
-			? job.last_date_to_apply.toISOString().slice(0, 10)
-			: null,
+		ad_date: toDateOnly(job.ad_date),
+		last_date_to_apply: toDateOnly(job.last_date_to_apply),
 		cloudflare_file_path: job.cloudflare_file_path,
 		application_online_address: job.application_online_address,
 		email: job.email,
