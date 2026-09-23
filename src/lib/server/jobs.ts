@@ -208,50 +208,43 @@ export type ListJobsOptions = {
 	knownTotal?: number;
 };
 
-const listJobsCache = new Map<string, { data: ListJobsResult; expiresAt: number }>();
-const listJobsInflight = new Map<string, Promise<ListJobsResult>>();
+type CacheEntry<T> = { value: T; expiresAt: number };
 
 /**
- * Cache key for a list page. Embeds the built WHERE so unknown / personalized filters
- * never share a slot with a different query.
+ * Rows and counts are cached separately so a client-supplied `knownTotal` never
+ * enters the shared cache. Only resolved values are shared across requests — a
+ * pending promise tied to another (possibly cancelled) Worker request is not.
  */
-function listJobsCacheKey(filters: JobFilters): string {
-	const where = JSON.stringify(buildJobWhere(filters));
-	return `page=${filters.page}|pageSize=${filters.pageSize}|sort=${filters.sort}|where=${where}`;
-}
+const listPageCache = new Map<string, CacheEntry<ListJob[]>>();
+const listCountCache = new Map<string, CacheEntry<number>>();
 
-function readListJobsCache(key: string): ListJobsResult | null {
-	const entry = listJobsCache.get(key);
-	if (!entry) return null;
-	if (entry.expiresAt <= Date.now()) {
-		listJobsCache.delete(key);
-		return null;
+async function cachedValue<T>(
+	cache: Map<string, CacheEntry<T>>,
+	key: string,
+	load: () => Promise<T>
+): Promise<T> {
+	const entry = cache.get(key);
+	if (entry) {
+		cache.delete(key);
+		if (entry.expiresAt > Date.now()) {
+			cache.set(key, entry);
+			return entry.value;
+		}
 	}
-	// Refresh LRU order
-	listJobsCache.delete(key);
-	listJobsCache.set(key, entry);
-	return entry.data;
-}
-
-function writeListJobsCache(key: string, data: ListJobsResult): void {
-	if (listJobsCache.has(key)) listJobsCache.delete(key);
-	listJobsCache.set(key, { data, expiresAt: Date.now() + LIST_JOBS_TTL_MS });
-	while (listJobsCache.size > LIST_JOBS_CACHE_MAX) {
-		const oldest = listJobsCache.keys().next().value;
-		if (oldest == null) break;
-		listJobsCache.delete(oldest);
+	const value = await load();
+	cache.set(key, { value, expiresAt: Date.now() + LIST_JOBS_TTL_MS });
+	while (cache.size > LIST_JOBS_CACHE_MAX) {
+		const oldest = cache.keys().next().value;
+		if (oldest === undefined) break;
+		cache.delete(oldest);
 	}
+	return value;
 }
 
-function withKnownTotal(data: ListJobsResult, knownTotal?: number): ListJobsResult {
-	if (knownTotal == null || !Number.isFinite(knownTotal) || knownTotal < 0) return data;
-	const total = Math.floor(knownTotal);
-	if (data.total === total) return data;
-	return {
-		...data,
-		total,
-		totalPages: Math.max(1, Math.ceil(total / data.pageSize))
-	};
+function normalizeKnownTotal(knownTotal: number | undefined): number | null {
+	return knownTotal != null && Number.isFinite(knownTotal) && knownTotal >= 0
+		? Math.floor(knownTotal)
+		: null;
 }
 
 const JOB_INTEREST_TAXONOMY: {
@@ -1042,72 +1035,45 @@ export async function listJobs(
 	tracking?: JobQueryTracking,
 	options?: ListJobsOptions
 ): Promise<ListJobsResult> {
-	const cacheKey = listJobsCacheKey(filters);
-	const cached = readListJobsCache(cacheKey);
-	if (cached) return withKnownTotal(cached, options?.knownTotal);
-
-	const inflight = listJobsInflight.get(cacheKey);
-	if (inflight) {
-		const data = await inflight;
-		return withKnownTotal(data, options?.knownTotal);
-	}
-
-	const pending = queryListJobs(filters, options)
-		.then((data) => {
-			writeListJobsCache(cacheKey, data);
-			listJobsInflight.delete(cacheKey);
-			maybeLogJobSearch(filters, data, tracking);
-			return data;
-		})
-		.catch((err) => {
-			listJobsInflight.delete(cacheKey);
-			throw err;
-		});
-	listJobsInflight.set(cacheKey, pending);
-	const result = await pending;
-	return withKnownTotal(result, options?.knownTotal);
-}
-
-async function queryListJobs(
-	filters: JobFilters,
-	options?: ListJobsOptions
-): Promise<ListJobsResult> {
 	const where = buildJobWhere(filters);
-	const skip = (filters.page - 1) * filters.pageSize;
+	const whereKey = JSON.stringify(where);
+	const pageKey = `page=${filters.page}|pageSize=${filters.pageSize}|sort=${filters.sort}|where=${whereKey}`;
+	const knownTotal = normalizeKnownTotal(options?.knownTotal);
 
-	// Always paginate in Postgres. Loading all keyword matches into the Worker for
-	// in-memory relevance ranking previously exceeded Cloudflare CPU/memory limits (1102).
-	const knownTotal =
-		options?.knownTotal != null &&
-		Number.isFinite(options.knownTotal) &&
-		options.knownTotal >= 0
-			? Math.floor(options.knownTotal)
-			: null;
-
-	const rawJobsPromise = db.jobPostings.findMany({
-		where,
-		orderBy: buildOrderBy(filters.sort),
-		skip,
-		take: filters.pageSize,
-		select: LIST_JOB_SELECT
-	});
-
-	const [rawJobs, total] = await Promise.all([
-		rawJobsPromise,
-		knownTotal != null ? Promise.resolve(knownTotal) : db.jobPostings.count({ where })
+	const [jobs, total] = await Promise.all([
+		cachedValue(listPageCache, pageKey, () => queryListPage(filters, where)),
+		knownTotal ?? cachedValue(listCountCache, whereKey, () => db.jobPostings.count({ where }))
 	]);
 
-	const jobs = rawJobs.filter(
-		(job): job is (typeof rawJobs)[number] & { row_id: number } => job.row_id != null
-	);
-
-	return {
-		jobs: toListJobs(jobs),
+	const result: ListJobsResult = {
+		jobs,
 		total,
 		page: filters.page,
 		pageSize: filters.pageSize,
 		totalPages: Math.max(1, Math.ceil(total / filters.pageSize))
 	};
+	maybeLogJobSearch(filters, result, tracking);
+	return result;
+}
+
+async function queryListPage(
+	filters: JobFilters,
+	where: Prisma.JobPostingsWhereInput
+): Promise<ListJob[]> {
+	// Always paginate in Postgres. Loading all keyword matches into the Worker for
+	// in-memory relevance ranking previously exceeded Cloudflare CPU/memory limits (1102).
+	const rawJobs = await db.jobPostings.findMany({
+		where,
+		orderBy: buildOrderBy(filters.sort),
+		skip: (filters.page - 1) * filters.pageSize,
+		take: filters.pageSize,
+		select: LIST_JOB_SELECT
+	});
+
+	const jobs = rawJobs.filter(
+		(job): job is (typeof rawJobs)[number] & { row_id: number } => job.row_id != null
+	);
+	return toListJobs(jobs);
 }
 
 export async function getJobBySlug(slug: string) {

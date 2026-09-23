@@ -13,13 +13,18 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 		const filters = parsed.personalized
 			? await applyPersonalizedFilters(parsed, (await locals.auth())?.user?.id)
 			: parsed;
-		const tracking = jobQueryTrackingFromLocals(locals, repairedPathnameSearch(url));
-
 		const knownTotalRaw = url.searchParams.get('knownTotal');
 		const knownTotalParsed = knownTotalRaw != null ? Number(knownTotalRaw) : NaN;
 		const knownTotal =
 			Number.isFinite(knownTotalParsed) && knownTotalParsed >= 0
 				? Math.floor(knownTotalParsed)
+				: undefined;
+
+		// `knownTotal` marks an infinite-scroll continuation; the search was already
+		// logged when its first page rendered.
+		const tracking =
+			knownTotal == null
+				? jobQueryTrackingFromLocals(locals, repairedPathnameSearch(url))
 				: undefined;
 
 		const result = await listJobs(filters, tracking, { knownTotal });

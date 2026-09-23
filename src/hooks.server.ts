@@ -175,7 +175,16 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 	return resolve(event);
 };
 
+/** Auth.js session cookie, including `__Secure-` prefix and chunked `.0`, `.1` parts. */
+const SESSION_COOKIE_RE = /(^|\.|-)authjs\.session-token(\.\d+)?$/;
+
 const linkVisitorHandle: Handle = async ({ event, resolve }) => {
+	// Anonymous visitors have no session to decode — skip Auth.js work on every request.
+	const hasSessionCookie = event.cookies
+		.getAll()
+		.some((cookie) => SESSION_COOKIE_RE.test(cookie.name));
+	if (!hasSessionCookie) return resolve(event);
+
 	const session = await event.locals.auth();
 	if (session?.user?.id) {
 		event.locals.userId = session.user.id;
