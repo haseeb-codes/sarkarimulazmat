@@ -1,7 +1,6 @@
-import db from '$lib/server/db';
+import { query, execute, transaction } from '$lib/server/db';
 import {
 	DEFAULT_PROFILE_RELIGION,
-	parseDisabilityFormValue,
 	PROFILE_RELIGIONS,
 	type ProfileReligion
 } from '$lib/profile-quota';
@@ -34,6 +33,12 @@ export type UserProfileRecord = {
 	consent_given_at: Date | null;
 };
 
+const PROFILE_COLUMNS = `
+	id, google_sub, email, name, image, date_of_birth, highest_degree,
+	degree_title, degree_specialization, graduation_date, gender, whatsapp_number,
+	religion, has_disability, email_subscribed, consent_given_at
+`;
+
 const MAX_DEGREE_FIELD_LENGTH = 120;
 const MIN_WHATSAPP_DIGITS = 10;
 const MAX_WHATSAPP_DIGITS = 15;
@@ -65,11 +70,12 @@ export function getOnboardingStage(profile: UserProfileRecord | null): Onboardin
 }
 
 export async function getJobInterestKeywords(userId: string): Promise<string[]> {
-	const rows = await db.userJobInterest.findMany({
-		where: { user_id: userId },
-		orderBy: { created_at: 'asc' },
-		select: { keyword: true }
-	});
+	const rows = await query<{ keyword: string }>(
+		`SELECT keyword FROM user_job_interests
+		 WHERE user_id = $1
+		 ORDER BY created_at ASC`,
+		[userId]
+	);
 	return rows.map((row) => row.keyword);
 }
 
@@ -77,12 +83,19 @@ export async function isProfileComplete(userId: string): Promise<boolean> {
 	const profile = await getProfileById(userId);
 	if (!profile || !isProfileFieldsComplete(profile)) return false;
 
-	const interestCount = await db.userJobInterest.count({ where: { user_id: userId } });
-	return interestCount > 0;
+	const rows = await query<{ count: number }>(
+		`SELECT COUNT(*)::int AS count FROM user_job_interests WHERE user_id = $1`,
+		[userId]
+	);
+	return Number(rows[0]?.count ?? 0) > 0;
 }
 
 export async function getProfileById(id: string): Promise<UserProfileRecord | null> {
-	return db.userProfile.findUnique({ where: { id } });
+	const rows = await query<UserProfileRecord>(
+		`SELECT ${PROFILE_COLUMNS} FROM user_profiles WHERE id = $1`,
+		[id]
+	);
+	return rows[0] ?? null;
 }
 
 export async function ensureUserProfile(data: {
@@ -91,44 +104,52 @@ export async function ensureUserProfile(data: {
 	name?: string | null;
 	image?: string | null;
 }): Promise<UserProfileRecord> {
-	return db.userProfile.upsert({
-		where: { google_sub: data.googleSub },
-		create: {
-			google_sub: data.googleSub,
-			email: data.email,
-			name: data.name ?? null,
-			image: data.image ?? null
-		},
-		update: {
-			email: data.email,
-			...(data.name != null ? { name: data.name } : {}),
-			...(data.image != null ? { image: data.image } : {})
-		}
-	});
+	const id = crypto.randomUUID();
+	const rows = await query<UserProfileRecord>(
+		`INSERT INTO user_profiles (
+			id, google_sub, email, name, image, religion, has_disability, email_subscribed,
+			created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6, false, false, NOW(), NOW()
+		)
+		ON CONFLICT (google_sub) DO UPDATE SET
+			email = EXCLUDED.email,
+			name = COALESCE(EXCLUDED.name, user_profiles.name),
+			image = COALESCE(EXCLUDED.image, user_profiles.image),
+			updated_at = NOW()
+		RETURNING ${PROFILE_COLUMNS}`,
+		[
+			id,
+			data.googleSub,
+			data.email,
+			data.name ?? null,
+			data.image ?? null,
+			DEFAULT_PROFILE_RELIGION
+		]
+	);
+	return rows[0]!;
 }
 
 /** Attach anonymous visitor activity to a signed-in user (no-op if already linked). */
 export async function linkVisitorToUser(visitorId: string, userId: string): Promise<void> {
-	const visitor = await db.visitor.findUnique({
-		where: { id: visitorId },
-		select: { user_id: true }
-	});
+	const rows = await query<{ user_id: string | null }>(
+		`SELECT user_id FROM visitors WHERE id = $1`,
+		[visitorId]
+	);
+	const visitor = rows[0];
 	if (!visitor || visitor.user_id === userId) return;
 
-	await db.$transaction([
-		db.visitor.updateMany({
-			where: { id: visitorId },
-			data: { user_id: userId }
-		}),
-		db.savedSearch.updateMany({
-			where: { visitor_id: visitorId, user_id: null },
-			data: { user_id: userId }
-		}),
-		db.searchLog.updateMany({
-			where: { visitor_id: visitorId, user_id: null },
-			data: { user_id: userId }
-		})
-	]);
+	await transaction(async () => {
+		await execute(`UPDATE visitors SET user_id = $2 WHERE id = $1`, [visitorId, userId]);
+		await execute(
+			`UPDATE saved_searches SET user_id = $2 WHERE visitor_id = $1 AND user_id IS NULL`,
+			[visitorId, userId]
+		);
+		await execute(
+			`UPDATE search_logs SET user_id = $2 WHERE visitor_id = $1 AND user_id IS NULL`,
+			[visitorId, userId]
+		);
+	});
 }
 
 function parseDateOnly(value: string): Date | null {
@@ -379,10 +400,67 @@ export function validateProfileFields(fields: {
 }
 
 export async function replaceJobInterestKeywords(userId: string, keywords: string[]): Promise<void> {
-	await db.$transaction([
-		db.userJobInterest.deleteMany({ where: { user_id: userId } }),
-		db.userJobInterest.createMany({
-			data: keywords.map((keyword) => ({ user_id: userId, keyword }))
-		})
-	]);
+	await transaction(async () => {
+		await execute(`DELETE FROM user_job_interests WHERE user_id = $1`, [userId]);
+		for (const keyword of keywords) {
+			await execute(
+				`INSERT INTO user_job_interests (id, user_id, keyword, created_at)
+				 VALUES ($1, $2, $3, NOW())
+				 ON CONFLICT (user_id, keyword) DO NOTHING`,
+				[crypto.randomUUID(), userId, keyword]
+			);
+		}
+	});
+}
+
+export async function updateUserProfile(
+	userId: string,
+	data: Partial<{
+		date_of_birth: Date | null;
+		highest_degree: string | null;
+		degree_title: string | null;
+		degree_specialization: string | null;
+		graduation_date: Date | null;
+		gender: string | null;
+		whatsapp_number: string | null;
+		religion: string;
+		has_disability: boolean;
+		consent_given_at: Date | null;
+	}>
+): Promise<void> {
+	const sets: string[] = [];
+	const params: unknown[] = [];
+	const add = (column: string, value: unknown) => {
+		params.push(value);
+		sets.push(`"${column}" = $${params.length}`);
+	};
+
+	if ('date_of_birth' in data) add('date_of_birth', data.date_of_birth);
+	if ('highest_degree' in data) add('highest_degree', data.highest_degree);
+	if ('degree_title' in data) add('degree_title', data.degree_title);
+	if ('degree_specialization' in data) add('degree_specialization', data.degree_specialization);
+	if ('graduation_date' in data) add('graduation_date', data.graduation_date);
+	if ('gender' in data) add('gender', data.gender);
+	if ('whatsapp_number' in data) add('whatsapp_number', data.whatsapp_number);
+	if ('religion' in data) add('religion', data.religion);
+	if ('has_disability' in data) add('has_disability', data.has_disability);
+	if ('consent_given_at' in data) add('consent_given_at', data.consent_given_at);
+
+	if (!sets.length) return;
+
+	sets.push('updated_at = NOW()');
+	params.push(userId);
+	await execute(
+		`UPDATE user_profiles SET ${sets.join(', ')} WHERE id = $${params.length}`,
+		params
+	);
+}
+
+export async function deleteUserAccount(userId: string): Promise<void> {
+	await transaction(async () => {
+		await execute(`DELETE FROM saved_searches WHERE user_id = $1`, [userId]);
+		await execute(`UPDATE search_logs SET user_id = NULL WHERE user_id = $1`, [userId]);
+		await execute(`UPDATE visitors SET user_id = NULL WHERE user_id = $1`, [userId]);
+		await execute(`DELETE FROM user_profiles WHERE id = $1`, [userId]);
+	});
 }

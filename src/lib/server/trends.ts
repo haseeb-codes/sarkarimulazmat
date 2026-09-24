@@ -1,8 +1,7 @@
-import db from '$lib/server/db';
-import { IS_ACTIVE_JOB } from '$lib/server/jobs';
+import { query } from '$lib/server/db';
+import { ident } from '$lib/server/sql';
 import { toDateKey } from '$lib/jobs-utils';
 import type { TrendPoint } from '$lib/trends-types';
-import type { Prisma } from '$lib/server/generated/prisma/client';
 import { countActiveMultiValueParts } from '$lib/server/multi-value-counts';
 
 export type { TrendPoint };
@@ -18,6 +17,8 @@ let gradeDerivedCache: CacheEntry | null = null;
 let educationLevelsCache: CacheEntry | null = null;
 let donorsCache: CacheEntry | null = null;
 let domicileFlagsCache: CacheEntry | null = null;
+
+const IS_ACTIVE_SQL = `${ident('is_active')} = 1`;
 
 async function cachedTrend(
 	entry: CacheEntry | null,
@@ -92,26 +93,20 @@ export async function getJobsPostedLast7Days(): Promise<TrendPoint[]> {
 		const today = utcDateOnly(new Date());
 		const start = addUtcDays(today, -6);
 
-		const rows = await db.jobPostings.groupBy({
-			by: ['ad_date'],
-			where: {
-				AND: [
-					IS_ACTIVE_JOB,
-					{
-						ad_date: {
-							gte: start,
-							lte: today
-						}
-					}
-				]
-			},
-			_count: { _all: true }
-		});
+		const rows = await query<{ ad_date: Date; count: number }>(
+			`SELECT ${ident('ad_date')}, COUNT(*)::int AS count
+			 FROM "JobPostings"
+			 WHERE ${IS_ACTIVE_SQL}
+			   AND ${ident('ad_date')} >= $1::date
+			   AND ${ident('ad_date')} <= $2::date
+			 GROUP BY ${ident('ad_date')}`,
+			[start, today]
+		);
 
 		const byDate = new Map<string, number>();
 		for (const row of rows) {
 			const key = toDateKey(row.ad_date);
-			if (key) byDate.set(key, row._count._all);
+			if (key) byDate.set(key, row.count);
 		}
 
 		const points: TrendPoint[] = [];
@@ -138,22 +133,16 @@ export async function getJobsExpiringByDate(): Promise<TrendPoint[]> {
 		const today = utcDateOnly(new Date());
 		const end = addUtcDays(today, 44);
 
-		const rows = await db.jobPostings.groupBy({
-			by: ['last_date_to_apply'],
-			where: {
-				AND: [
-					IS_ACTIVE_JOB,
-					{
-						last_date_to_apply: {
-							gte: today,
-							lte: end
-						}
-					}
-				]
-			},
-			_count: { _all: true },
-			orderBy: { last_date_to_apply: 'asc' }
-		});
+		const rows = await query<{ last_date_to_apply: Date; count: number }>(
+			`SELECT ${ident('last_date_to_apply')}, COUNT(*)::int AS count
+			 FROM "JobPostings"
+			 WHERE ${IS_ACTIVE_SQL}
+			   AND ${ident('last_date_to_apply')} >= $1::date
+			   AND ${ident('last_date_to_apply')} <= $2::date
+			 GROUP BY ${ident('last_date_to_apply')}
+			 ORDER BY ${ident('last_date_to_apply')} ASC`,
+			[today, end]
+		);
 
 		return rows
 			.map((row) => {
@@ -161,7 +150,7 @@ export async function getJobsExpiringByDate(): Promise<TrendPoint[]> {
 				if (!key) return null;
 				return {
 					label: formatDayMonthLabel(key),
-					count: row._count._all
+					count: row.count
 				};
 			})
 			.filter((p): p is TrendPoint => p != null);
@@ -173,19 +162,19 @@ export async function getGradeDerivedCounts(): Promise<TrendPoint[]> {
 	return cachedTrend(gradeDerivedCache, (e) => {
 		gradeDerivedCache = e;
 	}, async () => {
-		const rows = await db.jobPostings.groupBy({
-			by: ['grade_derived'],
-			where: {
-				AND: [IS_ACTIVE_JOB, { grade_derived: { not: null } }]
-			},
-			_count: { _all: true }
-		});
+		const rows = await query<{ grade_derived: string | null; count: number }>(
+			`SELECT ${ident('grade_derived')}, COUNT(*)::int AS count
+			 FROM "JobPostings"
+			 WHERE ${IS_ACTIVE_SQL}
+			   AND ${ident('grade_derived')} IS NOT NULL
+			 GROUP BY ${ident('grade_derived')}`
+		);
 
 		return rows
 			.filter((row) => row.grade_derived?.trim())
 			.map((row) => ({
 				label: row.grade_derived!.trim(),
-				count: row._count._all
+				count: row.count
 			}))
 			.sort((a, b) => a.label.localeCompare(b.label, 'en', { sensitivity: 'base', numeric: true }));
 	});
@@ -193,7 +182,6 @@ export async function getGradeDerivedCounts(): Promise<TrendPoint[]> {
 
 /**
  * Active jobs counted by education_level after splitting comma-separated values.
- * Prisma cannot unnest/split multi-value strings in a groupBy, so aggregation is in Postgres.
  */
 export async function getEducationLevelCounts(): Promise<TrendPoint[]> {
 	return cachedTrend(educationLevelsCache, (e) => {
@@ -206,21 +194,21 @@ export async function getDonorNameCounts(): Promise<TrendPoint[]> {
 	return cachedTrend(donorsCache, (e) => {
 		donorsCache = e;
 	}, async () => {
-		const rows = await db.jobPostings.groupBy({
-			by: ['donor_name'],
-			where: {
-				AND: [IS_ACTIVE_JOB, { donor_name: { not: null } }]
-			},
-			_count: { _all: true },
-			orderBy: { _count: { donor_name: 'desc' } },
-			take: 50
-		});
+		const rows = await query<{ donor_name: string | null; count: number }>(
+			`SELECT ${ident('donor_name')}, COUNT(*)::int AS count
+			 FROM "JobPostings"
+			 WHERE ${IS_ACTIVE_SQL}
+			   AND ${ident('donor_name')} IS NOT NULL
+			 GROUP BY ${ident('donor_name')}
+			 ORDER BY count DESC
+			 LIMIT 50`
+		);
 
 		return rows
 			.filter((row) => row.donor_name?.trim())
 			.map((row) => ({
 				label: row.donor_name!.trim(),
-				count: row._count._all
+				count: row.count
 			}));
 	});
 }
@@ -241,10 +229,12 @@ export async function getDomicileFlagCounts(): Promise<TrendPoint[]> {
 				while (next < DOMICILE_FLAG_COLUMNS.length) {
 					const i = next++;
 					const { column, label } = DOMICILE_FLAG_COLUMNS[i]!;
-					const where: Prisma.JobPostingsWhereInput = {
-						AND: [IS_ACTIVE_JOB, { [column]: 1 }]
-					};
-					data[i] = { label, count: await db.jobPostings.count({ where }) };
+					const rows = await query<{ count: number }>(
+						`SELECT COUNT(*)::int AS count
+						 FROM "JobPostings"
+						 WHERE ${IS_ACTIVE_SQL} AND ${ident(column)} = 1`
+					);
+					data[i] = { label, count: Number(rows[0]?.count ?? 0) };
 				}
 			})
 		);

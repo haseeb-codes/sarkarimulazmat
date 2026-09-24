@@ -1,10 +1,10 @@
 import 'dotenv/config';
-import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
-import { PrismaClient } from '../src/lib/server/generated/prisma/client.ts';
 
-const pool = new pg.Pool({ connectionString: process.env.DIRECT_URL || process.env.DATABASE_URL, max: 2 });
-const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
+const pool = new pg.Pool({
+	connectionString: process.env.DIRECT_URL || process.env.DATABASE_URL,
+	max: 2
+});
 
 const categories = [
 	{
@@ -41,8 +41,7 @@ const categories = [
 		slug: 'law-jobs',
 		title: 'Law & Legal Government Jobs in Pakistan — Sarkari Mulazmat',
 		h1: 'Law & legal government jobs',
-		meta_description:
-			'Browse government legal and law-related job postings in Pakistan.',
+		meta_description: 'Browse government legal and law-related job postings in Pakistan.',
 		intro_content:
 			'Legal officer, counsel, and related posts appear across public-sector corporations and government departments. Candidates typically hold an LLB or related law qualification.',
 		filters: { degree_areas: ['Law'] }
@@ -81,8 +80,7 @@ const categories = [
 		slug: 'matric-jobs',
 		title: 'Matric-Level Government Jobs in Pakistan — Sarkari Mulazmat',
 		h1: 'Matric-level government jobs',
-		meta_description:
-			'Government jobs in Pakistan open to Matric qualified candidates.',
+		meta_description: 'Government jobs in Pakistan open to Matric qualified candidates.',
 		intro_content:
 			'Support, peon, and similar posts often require Matric as the minimum qualification. Always confirm age limits and domicile on the official advertisement.',
 		filters: { education_level: 'Matric' }
@@ -109,21 +107,34 @@ const categories = [
 	}
 ];
 
-for (const cat of categories) {
-	await prisma.categoryPage.upsert({
-		where: { slug: cat.slug },
-		create: cat,
-		update: {
-			title: cat.title,
-			h1: cat.h1,
-			meta_description: cat.meta_description,
-			intro_content: cat.intro_content,
-			filters: cat.filters,
-			is_indexed: true
-		}
-	});
-	console.log('upserted', cat.slug);
+try {
+	for (const cat of categories) {
+		await pool.query(
+			`INSERT INTO category_pages (
+				id, slug, title, h1, meta_description, intro_content, filters, is_indexed, created_at, updated_at
+			) VALUES (
+				$1, $2, $3, $4, $5, $6, $7::jsonb, TRUE, NOW(), NOW()
+			)
+			ON CONFLICT (slug) DO UPDATE SET
+				title = EXCLUDED.title,
+				h1 = EXCLUDED.h1,
+				meta_description = EXCLUDED.meta_description,
+				intro_content = EXCLUDED.intro_content,
+				filters = EXCLUDED.filters,
+				is_indexed = TRUE,
+				updated_at = NOW()`,
+			[
+				crypto.randomUUID(),
+				cat.slug,
+				cat.title,
+				cat.h1,
+				cat.meta_description,
+				cat.intro_content,
+				JSON.stringify(cat.filters)
+			]
+		);
+		console.log('upserted', cat.slug);
+	}
+} finally {
+	await pool.end();
 }
-
-await prisma.$disconnect();
-await pool.end();

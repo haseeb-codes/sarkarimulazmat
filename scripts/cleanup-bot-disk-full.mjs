@@ -199,7 +199,7 @@ try {
 		await client.query('VACUUM (ANALYZE) visitors');
 	}
 
-	// Recreate indexes matching prisma schema
+	// Recreate indexes matching the JobPostings / analytics schema
 	await enableWrites();
 	const recreate = [
 		`CREATE INDEX IF NOT EXISTS search_logs_created_at_idx ON search_logs (created_at)`,

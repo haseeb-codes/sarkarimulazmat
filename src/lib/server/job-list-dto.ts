@@ -4,7 +4,6 @@ import {
 	type JobCategoryColumn,
 	type JobCategoryTagRef
 } from '$lib/job-category-pages';
-import type { Prisma } from '$lib/server/generated/prisma/client';
 
 /**
  * Narrow select for list cards / API / infinite scroll.
@@ -38,7 +37,7 @@ export const LIST_JOB_SELECT = {
 	file_creation_date: true,
 	salary_estimated: true,
 	...Object.fromEntries(JOB_CATEGORY_COLUMNS.map((column) => [column, true]))
-} as const satisfies Prisma.JobPostingsSelect;
+} as const;
 
 /** Public job shape for browse lists, API, and SvelteKit hydration — no internal DB fields. */
 export type ListJob = {

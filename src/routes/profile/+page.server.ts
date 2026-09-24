@@ -1,13 +1,15 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import db from '$lib/server/db';
+import { execute, transaction } from '$lib/server/db';
 import { getFilterOptions } from '$lib/server/jobs';
 import {
 	getJobInterestKeywords,
+	getProfileById,
 	isProfileComplete,
 	parseJobInterestKeywords,
 	PROFILE_GENDERS,
 	replaceJobInterestKeywords,
+	updateUserProfile,
 	validateProfileFields
 } from '$lib/server/user-profile';
 import { DEFAULT_PROFILE_RELIGION, parseDisabilityFormValue } from '$lib/profile-quota';
@@ -35,7 +37,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 		redirect(303, '/login');
 	}
 
-	const profile = await db.userProfile.findUnique({ where: { id: session.user.id } });
+	const profile = await getProfileById(session.user.id);
 	if (!profile || !(await isProfileComplete(session.user.id))) {
 		redirect(303, '/onboarding');
 	}
@@ -120,20 +122,17 @@ export const actions: Actions = {
 		}
 
 		try {
-			await db.userProfile.update({
-				where: { id: session.user.id },
-				data: {
-					date_of_birth: validated.data.dateOfBirth,
-					highest_degree: validated.data.highestDegree,
-					degree_title: validated.data.degreeTitle,
-					degree_specialization: validated.data.degreeSpecialization,
-					graduation_date: null,
-					gender: validated.data.gender,
-					whatsapp_number: validated.data.whatsappNumber,
-					religion: validated.data.religion,
-					has_disability: validated.data.hasDisability,
-					consent_given_at: new Date()
-				}
+			await updateUserProfile(session.user.id, {
+				date_of_birth: validated.data.dateOfBirth,
+				highest_degree: validated.data.highestDegree,
+				degree_title: validated.data.degreeTitle,
+				degree_specialization: validated.data.degreeSpecialization,
+				graduation_date: null,
+				gender: validated.data.gender,
+				whatsapp_number: validated.data.whatsappNumber,
+				religion: validated.data.religion,
+				has_disability: validated.data.hasDisability,
+				consent_given_at: new Date()
 			});
 			await replaceJobInterestKeywords(session.user.id, keywords);
 		} catch (err) {
@@ -155,15 +154,17 @@ export const actions: Actions = {
 		const userId = session.user.id;
 
 		try {
-			await db.$transaction([
-				db.savedSearch.deleteMany({ where: { user_id: userId } }),
-				db.searchLog.updateMany({ where: { user_id: userId }, data: { user_id: null } }),
-				db.visitor.updateMany({ where: { user_id: userId }, data: { user_id: null } }),
-				db.userProfile.delete({ where: { id: userId } })
-			]);
+			await transaction(async () => {
+				await execute(`DELETE FROM saved_searches WHERE user_id = $1`, [userId]);
+				await execute(`UPDATE search_logs SET user_id = NULL WHERE user_id = $1`, [userId]);
+				await execute(`UPDATE visitors SET user_id = NULL WHERE user_id = $1`, [userId]);
+				await execute(`DELETE FROM user_profiles WHERE id = $1`, [userId]);
+			});
 		} catch (err) {
 			console.error('Failed to delete user profile', err);
-			return fail(500, { error: 'We could not delete your profile right now. Please try again.' });
+			return fail(500, {
+				error: 'We could not delete your profile right now. Please try again.'
+			});
 		}
 
 		redirect(303, '/auth/signout?callbackUrl=/login');

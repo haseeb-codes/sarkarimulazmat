@@ -1,9 +1,8 @@
-import db from '$lib/server/db';
+import { query } from '$lib/server/db';
 import { adDetailHref } from '$lib/ads-utils';
 import { JOB_CATEGORY_PAGES, JOB_CATEGORY_SLUGS } from '$lib/job-category-pages';
 import { jobDetailHref } from '$lib/jobs-utils';
-import { IS_ACTIVE_AD } from '$lib/server/ads';
-import { IS_ACTIVE_JOB } from '$lib/server/jobs';
+import { ident } from '$lib/server/sql';
 import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = async ({ url }) => {
@@ -12,57 +11,35 @@ export const GET: RequestHandler = async ({ url }) => {
 	startOfToday.setUTCHours(0, 0, 0, 0);
 
 	const [activeJobs, activeAds, categories] = await Promise.all([
-		db.jobPostings.findMany({
-			where: {
-				AND: [
-					IS_ACTIVE_JOB,
-					{
-						OR: [{ last_date_to_apply: null }, { last_date_to_apply: { gte: startOfToday } }]
-					}
-				]
-			},
-			select: { slug: true, file_creation_date: true },
-			orderBy: { row_id: 'desc' },
-			take: 5000
-		}),
-		db.ads.findMany({
-			where: IS_ACTIVE_AD,
-			select: { ad_slug: true, file_creation_date: true },
-			orderBy: { file_creation_date: 'desc' },
-			take: 5000
-		}),
-		db.categoryPage
-			.findMany({
-				where: { is_indexed: true },
-				select: { slug: true, updated_at: true }
-			})
-			.catch(() => [] as { slug: string; updated_at: Date }[])
+		query<{ slug: string; file_creation_date: Date | null }>(
+			`SELECT ${ident('slug')}, ${ident('file_creation_date')}
+			 FROM "JobPostings"
+			 WHERE ${ident('is_active')} = 1
+			   AND (${ident('last_date_to_apply')} IS NULL OR ${ident('last_date_to_apply')} >= $1::date)
+			 ORDER BY ${ident('row_id')} DESC
+			 LIMIT 5000`,
+			[startOfToday]
+		),
+		query<{ ad_slug: string; file_creation_date: Date | null }>(
+			`SELECT ${ident('ad_slug')}, ${ident('file_creation_date')}
+			 FROM "Ads"
+			 WHERE ${ident('is_active')} = 1
+			 ORDER BY ${ident('file_creation_date')} DESC NULLS LAST
+			 LIMIT 5000`
+		),
+		query<{ slug: string; updated_at: Date }>(
+			`SELECT slug, updated_at FROM category_pages WHERE is_indexed = TRUE`
+		).catch(() => [] as { slug: string; updated_at: Date }[])
 	]);
 
 	const today = new Date().toISOString().slice(0, 10);
 
 	const urls = [
 		{ loc: `${base}/`, priority: '1.0', lastmod: undefined as string | undefined },
-		{
-			loc: `${base}/about`,
-			lastmod: today,
-			priority: '0.8'
-		},
-		{
-			loc: `${base}/contact`,
-			lastmod: today,
-			priority: '0.8'
-		},
-		{
-			loc: `${base}/tags`,
-			lastmod: today,
-			priority: '0.9'
-		},
-		{
-			loc: `${base}/ads`,
-			lastmod: today,
-			priority: '0.9'
-		},
+		{ loc: `${base}/about`, lastmod: today, priority: '0.8' },
+		{ loc: `${base}/contact`, lastmod: today, priority: '0.8' },
+		{ loc: `${base}/tags`, lastmod: today, priority: '0.9' },
+		{ loc: `${base}/ads`, lastmod: today, priority: '0.9' },
 		...JOB_CATEGORY_PAGES.map((c) => ({
 			loc: `${base}/${c.slug}`,
 			lastmod: today,
@@ -71,10 +48,10 @@ export const GET: RequestHandler = async ({ url }) => {
 		...categories
 			.filter((c) => !JOB_CATEGORY_SLUGS.has(c.slug))
 			.map((c) => ({
-			loc: `${base}/${c.slug}`,
-			lastmod: c.updated_at.toISOString().slice(0, 10),
-			priority: '0.9'
-		})),
+				loc: `${base}/${c.slug}`,
+				lastmod: c.updated_at.toISOString().slice(0, 10),
+				priority: '0.9'
+			})),
 		...activeJobs.map((j) => ({
 			loc: `${base}${jobDetailHref(j.slug)}`,
 			lastmod: j.file_creation_date

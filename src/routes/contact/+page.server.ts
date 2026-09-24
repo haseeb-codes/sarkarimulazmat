@@ -1,6 +1,6 @@
 import { fail } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import db from '$lib/server/db';
+import { execute } from '$lib/server/db';
 import { isCaptchaEnabled, verifyTurnstileToken } from '$lib/server/turnstile';
 import { env } from '$env/dynamic/public';
 
@@ -63,7 +63,6 @@ export const actions: Actions = {
 			});
 		}
 
-		// Verified last so a rejected field never consumes the single-use token.
 		if (isCaptchaEnabled()) {
 			const captcha = await verifyTurnstileToken(turnstileToken, locals.clientIp);
 			if (!captcha.ok) {
@@ -72,14 +71,11 @@ export const actions: Actions = {
 		}
 
 		try {
-			await db.email.create({
-				data: {
-					name,
-					email: email || null,
-					contact,
-					message
-				}
-			});
+			await execute(
+				`INSERT INTO emails (id, name, email, contact, message, created_at)
+				 VALUES ($1, $2, $3, $4, $5, NOW())`,
+				[crypto.randomUUID(), name, email || null, contact, message]
+			);
 		} catch (err) {
 			console.error('Failed to save contact message', err);
 			return fail(500, {

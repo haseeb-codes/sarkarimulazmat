@@ -1,4 +1,4 @@
-import db from '$lib/server/db';
+import { query } from '$lib/server/db';
 import type { TrendPoint } from '$lib/trends-types';
 import type { AdminEmailRow, AdminOverview, AdminSearchRow } from '$lib/admin-types';
 import {
@@ -90,45 +90,15 @@ async function dailyCounts(
 	const today = utcDateOnly(new Date());
 	const start = addUtcDays(today, -(days - 1));
 
-	let rows: DayCountRow[];
-	switch (table) {
-		case 'page_views':
-			rows = await db.$queryRaw<DayCountRow[]>`
-				SELECT (created_at AT TIME ZONE 'UTC')::date AS day, COUNT(*)::int AS count
-				FROM page_views
-				WHERE created_at >= ${start}
-				GROUP BY 1
-				ORDER BY 1
-			`;
-			break;
-		case 'search_logs':
-			rows = await db.$queryRaw<DayCountRow[]>`
-				SELECT (created_at AT TIME ZONE 'UTC')::date AS day, COUNT(*)::int AS count
-				FROM search_logs
-				WHERE created_at >= ${start}
-				GROUP BY 1
-				ORDER BY 1
-			`;
-			break;
-		case 'user_profiles':
-			rows = await db.$queryRaw<DayCountRow[]>`
-				SELECT (created_at AT TIME ZONE 'UTC')::date AS day, COUNT(*)::int AS count
-				FROM user_profiles
-				WHERE created_at >= ${start}
-				GROUP BY 1
-				ORDER BY 1
-			`;
-			break;
-		case 'visitors':
-			rows = await db.$queryRaw<DayCountRow[]>`
-				SELECT (first_seen_at AT TIME ZONE 'UTC')::date AS day, COUNT(*)::int AS count
-				FROM visitors
-				WHERE first_seen_at >= ${start}
-				GROUP BY 1
-				ORDER BY 1
-			`;
-			break;
-	}
+	const dateColumn = table === 'visitors' ? 'first_seen_at' : 'created_at';
+	const rows = await query<DayCountRow>(
+		`SELECT (${dateColumn} AT TIME ZONE 'UTC')::date AS day, COUNT(*)::int AS count
+		 FROM ${table}
+		 WHERE ${dateColumn} >= $1
+		 GROUP BY 1
+		 ORDER BY 1`,
+		[start]
+	);
 
 	return fillDailySeries(start, today, rows);
 }
@@ -147,31 +117,35 @@ export async function getAdminOverview(): Promise<AdminOverview> {
 		emailSubscribedUsers,
 		linkedVisitors
 	] = await Promise.all([
-		db.userProfile.count(),
-		db.visitor.count(),
-		db.pageView.count(),
-		db.searchLog.count(),
-		db.email.count(),
-		db.savedSearch.count(),
-		db.userJobInterest.count(),
-		db.categoryPage.count(),
-		db.ads.count(),
-		db.userProfile.count({ where: { email_subscribed: true } }),
-		db.visitor.count({ where: { user_id: { not: null } } })
+		query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM user_profiles`),
+		query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM visitors`),
+		query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM page_views`),
+		query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM search_logs`),
+		query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM emails`),
+		query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM saved_searches`),
+		query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM user_job_interests`),
+		query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM category_pages`),
+		query<{ count: number }>(`SELECT COUNT(*)::int AS count FROM "Ads"`),
+		query<{ count: number }>(
+			`SELECT COUNT(*)::int AS count FROM user_profiles WHERE email_subscribed = true`
+		),
+		query<{ count: number }>(
+			`SELECT COUNT(*)::int AS count FROM visitors WHERE user_id IS NOT NULL`
+		)
 	]);
 
 	return {
-		users,
-		visitors,
-		pageViews,
-		searches,
-		emails,
-		savedSearches,
-		jobInterests,
-		categoryPages,
-		ads,
-		emailSubscribedUsers,
-		linkedVisitors
+		users: Number(users[0]?.count ?? 0),
+		visitors: Number(visitors[0]?.count ?? 0),
+		pageViews: Number(pageViews[0]?.count ?? 0),
+		searches: Number(searches[0]?.count ?? 0),
+		emails: Number(emails[0]?.count ?? 0),
+		savedSearches: Number(savedSearches[0]?.count ?? 0),
+		jobInterests: Number(jobInterests[0]?.count ?? 0),
+		categoryPages: Number(categoryPages[0]?.count ?? 0),
+		ads: Number(ads[0]?.count ?? 0),
+		emailSubscribedUsers: Number(emailSubscribedUsers[0]?.count ?? 0),
+		linkedVisitors: Number(linkedVisitors[0]?.count ?? 0)
 	};
 }
 
@@ -184,15 +158,16 @@ export async function getUniqueIpsLast14Days(): Promise<TrendPoint[]> {
 	const today = utcDateOnly(new Date());
 	const start = addUtcDays(today, -13);
 
-	const rows = await db.$queryRaw<DayCountRow[]>`
-		SELECT (created_at AT TIME ZONE 'UTC')::date AS day,
+	const rows = await query<DayCountRow>(
+		`SELECT (created_at AT TIME ZONE 'UTC')::date AS day,
 			COUNT(DISTINCT ip_address)::int AS count
-		FROM page_views
-		WHERE created_at >= ${start}
+		 FROM page_views
+		 WHERE created_at >= $1
 			AND ip_address IS NOT NULL
-		GROUP BY 1
-		ORDER BY 1
-	`;
+		 GROUP BY 1
+		 ORDER BY 1`,
+		[start]
+	);
 
 	return fillDailySeries(start, today, rows);
 }
@@ -210,86 +185,88 @@ export function getNewVisitorsLast30Days(): Promise<TrendPoint[]> {
 }
 
 export async function getTopPaths(limit = 15): Promise<TrendPoint[]> {
-	const rows = await db.pageView.groupBy({
-		by: ['path'],
-		_count: { _all: true },
-		orderBy: { _count: { path: 'desc' } },
-		take: limit
-	});
+	const rows = await query<{ path: string; count: number }>(
+		`SELECT path, COUNT(*)::int AS count
+		 FROM page_views
+		 GROUP BY path
+		 ORDER BY count DESC
+		 LIMIT $1`,
+		[limit]
+	);
 
 	return rows.map((row) => ({
 		label: row.path.length > 40 ? `${row.path.slice(0, 37)}…` : row.path,
-		count: row._count._all
+		count: row.count
 	}));
 }
 
 export async function getDeviceTypeCounts(): Promise<TrendPoint[]> {
-	const rows = await db.searchLog.groupBy({
-		by: ['device_type'],
-		_count: { _all: true }
-	});
-	return groupCountToPoints(
-		rows.map((r) => ({ key: r.device_type, count: r._count._all }))
+	const rows = await query<{ key: string | null; count: number }>(
+		`SELECT device_type AS key, COUNT(*)::int AS count
+		 FROM search_logs
+		 GROUP BY device_type`
 	);
+	return groupCountToPoints(rows);
 }
 
 export async function getBrowserCounts(): Promise<TrendPoint[]> {
-	const rows = await db.searchLog.groupBy({
-		by: ['browser'],
-		_count: { _all: true }
-	});
-	return groupCountToPoints(
-		rows.map((r) => ({ key: r.browser, count: r._count._all }))
+	const rows = await query<{ key: string | null; count: number }>(
+		`SELECT browser AS key, COUNT(*)::int AS count
+		 FROM search_logs
+		 GROUP BY browser`
 	);
+	return groupCountToPoints(rows);
 }
 
 export async function getOsCounts(): Promise<TrendPoint[]> {
-	const rows = await db.searchLog.groupBy({
-		by: ['os'],
-		_count: { _all: true }
-	});
-	return groupCountToPoints(rows.map((r) => ({ key: r.os, count: r._count._all })));
+	const rows = await query<{ key: string | null; count: number }>(
+		`SELECT os AS key, COUNT(*)::int AS count
+		 FROM search_logs
+		 GROUP BY os`
+	);
+	return groupCountToPoints(rows);
 }
 
 export async function getGenderCounts(): Promise<TrendPoint[]> {
-	const rows = await db.userProfile.groupBy({
-		by: ['gender'],
-		_count: { _all: true }
-	});
-	return groupCountToPoints(rows.map((r) => ({ key: r.gender, count: r._count._all })));
+	const rows = await query<{ key: string | null; count: number }>(
+		`SELECT gender AS key, COUNT(*)::int AS count
+		 FROM user_profiles
+		 GROUP BY gender`
+	);
+	return groupCountToPoints(rows);
 }
 
 export async function getDegreeCounts(): Promise<TrendPoint[]> {
-	const rows = await db.userProfile.groupBy({
-		by: ['highest_degree'],
-		_count: { _all: true }
-	});
-	return groupCountToPoints(
-		rows.map((r) => ({ key: r.highest_degree, count: r._count._all }))
+	const rows = await query<{ key: string | null; count: number }>(
+		`SELECT highest_degree AS key, COUNT(*)::int AS count
+		 FROM user_profiles
+		 GROUP BY highest_degree`
 	);
+	return groupCountToPoints(rows);
 }
 
 export async function getReligionCounts(): Promise<TrendPoint[]> {
-	const rows = await db.userProfile.groupBy({
-		by: ['religion'],
-		_count: { _all: true }
-	});
-	return groupCountToPoints(
-		rows.map((r) => ({ key: r.religion, count: r._count._all }))
+	const rows = await query<{ key: string | null; count: number }>(
+		`SELECT religion AS key, COUNT(*)::int AS count
+		 FROM user_profiles
+		 GROUP BY religion`
 	);
+	return groupCountToPoints(rows);
 }
 
 export async function getTopJobInterestKeywords(limit = 15): Promise<TrendPoint[]> {
-	const rows = await db.userJobInterest.groupBy({
-		by: ['keyword'],
-		_count: { _all: true },
-		orderBy: { _count: { keyword: 'desc' } },
-		take: limit
-	});
+	const rows = await query<{ keyword: string; count: number }>(
+		`SELECT keyword, COUNT(*)::int AS count
+		 FROM user_job_interests
+		 GROUP BY keyword
+		 ORDER BY count DESC
+		 LIMIT $1`,
+		[limit]
+	);
 
 	return rows.map((row) => ({
 		label: row.keyword,
-		count: row._count._all
+		count: row.count
 	}));
 }
 
@@ -303,36 +280,38 @@ async function loadRecentSearchLogFilters(): Promise<{ filters: unknown }[]> {
 	if (searchLogFiltersCache && searchLogFiltersCache.expiresAt > now) {
 		return searchLogFiltersCache.rows;
 	}
-	const rows = await db.searchLog.findMany({
-		select: { filters: true },
-		orderBy: { created_at: 'desc' },
-		take: SEARCH_LOG_SAMPLE_SIZE
-	});
+	const rows = await query<{ filters: unknown }>(
+		`SELECT filters FROM search_logs
+		 ORDER BY created_at DESC
+		 LIMIT $1`,
+		[SEARCH_LOG_SAMPLE_SIZE]
+	);
 	searchLogFiltersCache = { rows, expiresAt: now + SEARCH_LOG_SAMPLE_TTL_MS };
 	return rows;
 }
 
 /**
  * Keyword frequency from recent search logs.
- * Aggregated in Postgres — Prisma cannot groupBy JSON text fields cleanly.
+ * Aggregated in Postgres — grouping JSON text fields.
  */
 export async function getSearchKeywordCounts(limit = 15): Promise<TrendPoint[]> {
-	const rows = await db.$queryRaw<{ label: string; count: number }[]>`
-		SELECT MIN(kw) AS label, COUNT(*)::int AS count
-		FROM (
+	const rows = await query<{ label: string; count: number }>(
+		`SELECT MIN(kw) AS label, COUNT(*)::int AS count
+		 FROM (
 			SELECT NULLIF(
 				btrim(COALESCE(filters->>'q', filters->>'keyword')),
 				''
 			) AS kw
 			FROM search_logs
 			ORDER BY created_at DESC
-			LIMIT ${SEARCH_LOG_SAMPLE_SIZE}
+			LIMIT $1
 		) recent
-		WHERE kw IS NOT NULL
-		GROUP BY lower(kw)
-		ORDER BY count DESC, label ASC
-		LIMIT ${limit}
-	`;
+		 WHERE kw IS NOT NULL
+		 GROUP BY lower(kw)
+		 ORDER BY count DESC, label ASC
+		 LIMIT $2`,
+		[SEARCH_LOG_SAMPLE_SIZE, limit]
+	);
 	return rows.map((row) => ({ label: row.label, count: row.count }));
 }
 
@@ -375,37 +354,37 @@ export async function getTopAppliedFilterValues(limit = 15): Promise<TrendPoint[
 }
 
 export async function getRecentEmails(limit = 25): Promise<AdminEmailRow[]> {
-	return db.email.findMany({
-		orderBy: { created_at: 'desc' },
-		take: limit,
-		select: {
-			id: true,
-			name: true,
-			email: true,
-			contact: true,
-			message: true,
-			created_at: true
-		}
-	});
+	return query<AdminEmailRow>(
+		`SELECT id, name, email, contact, message, created_at
+		 FROM emails
+		 ORDER BY created_at DESC
+		 LIMIT $1`,
+		[limit]
+	);
 }
 
+type SearchLogRow = {
+	id: string;
+	result_count: number;
+	path: string | null;
+	ip_address: string | null;
+	device_type: string | null;
+	browser: string | null;
+	browser_version: string | null;
+	os: string | null;
+	created_at: Date;
+	filters: unknown;
+};
+
 export async function getRecentSearches(limit = 40): Promise<AdminSearchRow[]> {
-	const rows = await db.searchLog.findMany({
-		orderBy: { created_at: 'desc' },
-		take: limit,
-		select: {
-			id: true,
-			result_count: true,
-			path: true,
-			ip_address: true,
-			device_type: true,
-			browser: true,
-			browser_version: true,
-			os: true,
-			created_at: true,
-			filters: true
-		}
-	});
+	const rows = await query<SearchLogRow>(
+		`SELECT id, result_count, path, ip_address, device_type, browser,
+			browser_version, os, created_at, filters
+		 FROM search_logs
+		 ORDER BY created_at DESC
+		 LIMIT $1`,
+		[limit]
+	);
 
 	return rows.map((row) => {
 		const filterChips = describeSearchLogFilters(row.filters);

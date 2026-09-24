@@ -1,13 +1,14 @@
 import { fail, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
-import db from '$lib/server/db';
 import { getFilterOptions } from '$lib/server/jobs';
 import {
 	getJobInterestKeywords,
 	getOnboardingStage,
+	getProfileById,
 	isProfileComplete,
 	PROFILE_GENDERS,
 	replaceJobInterestKeywords,
+	updateUserProfile,
 	validateStage1Fields,
 	validateStage2Fields,
 	validateStage3Fields
@@ -31,7 +32,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 	}
 
 	const [profile, jobInterests, filterOptions] = await Promise.all([
-		db.userProfile.findUnique({ where: { id: userId } }),
+		getProfileById(userId),
 		getJobInterestKeywords(userId),
 		getFilterOptions()
 	]);
@@ -90,15 +91,12 @@ export const actions: Actions = {
 		}
 
 		try {
-			await db.userProfile.update({
-				where: { id: session.user.id },
-				data: {
-					date_of_birth: validated.data.dateOfBirth,
-					gender: validated.data.gender,
-					whatsapp_number: validated.data.whatsappNumber,
-					religion: validated.data.religion,
-					has_disability: validated.data.hasDisability
-				}
+			await updateUserProfile(session.user.id, {
+				date_of_birth: validated.data.dateOfBirth,
+				gender: validated.data.gender,
+				whatsapp_number: validated.data.whatsappNumber,
+				religion: validated.data.religion,
+				has_disability: validated.data.hasDisability
 			});
 		} catch (err) {
 			console.error('Failed to save onboarding stage 1', err);
@@ -146,14 +144,11 @@ export const actions: Actions = {
 		}
 
 		try {
-			await db.userProfile.update({
-				where: { id: session.user.id },
-				data: {
-					highest_degree: validated.data.highestDegree,
-					degree_title: validated.data.degreeTitle,
-					degree_specialization: validated.data.degreeSpecialization,
-					graduation_date: null
-				}
+			await updateUserProfile(session.user.id, {
+				highest_degree: validated.data.highestDegree,
+				degree_title: validated.data.degreeTitle,
+				degree_specialization: validated.data.degreeSpecialization,
+				graduation_date: null
 			});
 		} catch (err) {
 			console.error('Failed to save onboarding stage 2', err);
@@ -190,10 +185,7 @@ export const actions: Actions = {
 		}
 
 		try {
-			await db.userProfile.update({
-				where: { id: session.user.id },
-				data: { consent_given_at: new Date() }
-			});
+			await updateUserProfile(session.user.id, { consent_given_at: new Date() });
 			await replaceJobInterestKeywords(session.user.id, validated.data.keywords);
 		} catch (err) {
 			console.error('Failed to save onboarding stage 3', err);

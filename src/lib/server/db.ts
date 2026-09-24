@@ -1,7 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Pool, type QueryResultRow } from 'pg';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '$lib/server/generated/prisma/client';
+import { Pool, type PoolClient, type QueryResultRow } from 'pg';
 import { env } from '$env/dynamic/private';
 
 type WaitUntil = (task: Promise<unknown>) => void;
@@ -11,27 +9,24 @@ type DbStore = {
 	pending: DeferredTask[];
 	waitUntil?: WaitUntil;
 	connectionString?: string;
-	/** Lazy — only created when something touches the Prisma proxy. */
-	prisma?: PrismaClient;
-	/** Lazy — only created when `query` / `execute` run. */
 	pool?: Pool;
+	/** When set, `query`/`execute` run on this client (inside `transaction`). */
+	client?: PoolClient;
 };
 
 const dbAls = new AsyncLocalStorage<DbStore>();
 
 const globalForDb = globalThis as unknown as {
 	/** Local/dev only — never reuse across Cloudflare Worker requests. */
-	devPrisma?: PrismaClient;
-	devPrismaConnectionString?: string;
 	devPool?: Pool;
 	devPoolConnectionString?: string;
 	boundDatabaseUrl?: string;
 };
 
 /**
- * Prisma prepared statements break on Supabase's transaction pooler (port 6543).
- * Hyperdrive and Neon’s `-pooler` host (PgBouncer) are fine with the pg adapter.
+ * Hyperdrive and Neon’s `-pooler` host (PgBouncer) are fine with short-lived clients.
  * Never rewrite Hyperdrive URLs — they already point at Cloudflare's proxy.
+ * Supabase transaction pooler (port 6543) is rewritten to session port when needed.
  */
 function sanitizeWorkerConnectionString(url: string): string {
 	try {
@@ -99,8 +94,8 @@ function createPool(connectionString: string): Pool {
 }
 
 /**
- * Request-scoped `pg` pool. Prefer this over Prisma on hot paths so the Worker
- * never loads Prisma's Wasm query engine for that request.
+ * Request-scoped `pg` pool. Hyperdrive already pools at the network layer —
+ * keep the Worker-side pool tiny. Do not reuse pools across Worker requests.
  */
 export function getPool(): Pool {
 	const store = dbAls.getStore();
@@ -123,55 +118,74 @@ export function getPool(): Pool {
 	return pool;
 }
 
-/** Parameterized SELECT — returns rows. Does not create a Prisma client. */
+type Queryable = Pick<Pool, 'query'> | PoolClient;
+
+function getQueryable(): Queryable {
+	const store = dbAls.getStore();
+	if (store?.client) return store.client;
+	return getPool();
+}
+
+/** Parameterized SELECT — returns rows. */
 export async function query<T extends QueryResultRow = QueryResultRow>(
 	text: string,
 	params: unknown[] = []
 ): Promise<T[]> {
-	const result = await getPool().query<T>(text, params);
+	const result = await getQueryable().query<T>(text, params);
 	return result.rows;
 }
 
 /** Parameterized INSERT/UPDATE/DELETE — returns affected row count. */
 export async function execute(text: string, params: unknown[] = []): Promise<number> {
-	const result = await getPool().query(text, params);
+	const result = await getQueryable().query(text, params);
 	return result.rowCount ?? 0;
 }
 
 /**
- * Hyperdrive already pools at the network layer. Keep the Worker-side pool tiny.
- * Creating a new client per request is the Cloudflare-recommended pattern.
+ * Run work in a single DB transaction. Nested `query`/`execute` calls reuse the
+ * same client. Does not nest — outer transaction wins if already inside one.
  */
-function createPrismaClient(connectionString: string): PrismaClient {
-	const adapter = new PrismaPg({
-		connectionString,
-		max: 1,
-		connectionTimeoutMillis: 60_000,
-		idleTimeoutMillis: 5_000,
-		allowExitOnIdle: true
-	});
-	return new PrismaClient({ adapter });
-}
-
-function getPrismaClient(): PrismaClient {
+export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
 	const store = dbAls.getStore();
-	if (store?.prisma) return store.prisma;
-
-	const connectionString = requireConnectionString(store);
-
-	if (store) {
-		store.prisma = createPrismaClient(connectionString);
-		return store.prisma;
+	if (store?.client) {
+		return fn();
 	}
 
-	if (globalForDb.devPrisma && globalForDb.devPrismaConnectionString === connectionString) {
-		return globalForDb.devPrisma;
-	}
+	const pool = getPool();
+	const client = await pool.connect();
+	try {
+		await client.query('BEGIN');
+		const run = async () => {
+			if (store) {
+				store.client = client;
+				try {
+					const result = await fn();
+					await client.query('COMMIT');
+					return result;
+				} catch (err) {
+					await client.query('ROLLBACK');
+					throw err;
+				} finally {
+					store.client = undefined;
+				}
+			}
 
-	const prisma = createPrismaClient(connectionString);
-	globalForDb.devPrisma = prisma;
-	globalForDb.devPrismaConnectionString = connectionString;
-	return prisma;
+			// Outside withDb (scripts): temporarily nest a store with this client.
+			return dbAls.run({ pending: [], client, pool }, async () => {
+				try {
+					const result = await fn();
+					await client.query('COMMIT');
+					return result;
+				} catch (err) {
+					await client.query('ROLLBACK');
+					throw err;
+				}
+			});
+		};
+		return await run();
+	} finally {
+		client.release();
+	}
 }
 
 /**
@@ -191,8 +205,6 @@ export function deferDb(task: Promise<unknown> | DeferredTask): void {
 }
 
 async function flushAndClose(store: DbStore): Promise<void> {
-	// Run sequentially so visitor upserts finish before search_logs / page_views
-	// that reference visitor_id (parallel flush caused P2003 after DB migrations).
 	const tasks = store.pending.splice(0, store.pending.length);
 
 	for (const thunk of tasks) {
@@ -203,12 +215,7 @@ async function flushAndClose(store: DbStore): Promise<void> {
 		}
 	}
 
-	const prisma = store.prisma;
-	store.prisma = undefined;
-	if (prisma) {
-		await prisma.$disconnect().catch(() => undefined);
-	}
-
+	store.client = undefined;
 	const pool = store.pool;
 	store.pool = undefined;
 	if (pool) {
@@ -217,9 +224,7 @@ async function flushAndClose(store: DbStore): Promise<void> {
 }
 
 /**
- * Bind Hyperdrive for this request. Prisma / pg clients are created lazily on first use.
- * Do not reuse pg pools across Worker requests — stale sockets hang for ~timeout
- * then 500 (seen as "load more" failing after a successful first page).
+ * Bind Hyperdrive for this request. The `pg` pool is created lazily on first use.
  */
 export async function withDb<T>(
 	fn: () => Promise<T>,
@@ -250,20 +255,3 @@ export async function withDb<T>(
 		}
 	});
 }
-
-/**
- * Default export keeps working for existing `import db from '$lib/server/db'`.
- * The proxy creates the Prisma client lazily after runtime environment variables load.
- */
-const db = new Proxy({} as PrismaClient, {
-	get(_target, prop, _receiver) {
-		const client = getPrismaClient();
-		const value = Reflect.get(client, prop, client);
-		if (typeof value === 'function') {
-			return value.bind(client);
-		}
-		return value;
-	}
-});
-
-export default db;

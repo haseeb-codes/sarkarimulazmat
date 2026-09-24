@@ -1,5 +1,4 @@
-import db from '$lib/server/db';
-import type { Prisma } from '$lib/server/generated/prisma/client';
+import { query, execute } from '$lib/server/db';
 import type { JobFilters } from '$lib/server/jobs';
 import {
 	filtersToSearchParams,
@@ -22,6 +21,13 @@ export type SavedSearchRow = {
 	id: string;
 	label: string;
 	href: string;
+	created_at: Date;
+};
+
+type SavedSearchDbRow = {
+	id: string;
+	label: string | null;
+	filters: unknown;
 	created_at: Date;
 };
 
@@ -65,7 +71,7 @@ function filtersToLabel(filters: Partial<JobFilters>): string {
 	return parts.length ? parts.join(' · ') : 'Saved search';
 }
 
-function filtersToStored(filters: JobFilters): Prisma.InputJsonValue {
+function filtersToStored(filters: JobFilters): Record<string, unknown> {
 	return {
 		degree_areas: filters.degree_areas,
 		education_level: filters.education_level,
@@ -102,11 +108,14 @@ function filtersToStored(filters: JobFilters): Prisma.InputJsonValue {
 }
 
 export async function listSavedSearches(visitorId: string): Promise<SavedSearchRow[]> {
-	const rows = await db.savedSearch.findMany({
-		where: { visitor_id: visitorId },
-		orderBy: { created_at: 'desc' },
-		take: MAX_SAVED
-	});
+	const rows = await query<SavedSearchDbRow>(
+		`SELECT id, label, filters, created_at
+		 FROM saved_searches
+		 WHERE visitor_id = $1
+		 ORDER BY created_at DESC
+		 LIMIT $2`,
+		[visitorId, MAX_SAVED]
+	);
 
 	return rows.map((row) => {
 		const filters = row.filters as Partial<JobFilters> & {
@@ -171,29 +180,39 @@ export async function createSavedSearch(
 	filters: JobFilters,
 	label?: string
 ): Promise<{ ok: true } | { ok: false; reason: 'limit' | 'duplicate' }> {
-	const count = await db.savedSearch.count({ where: { visitor_id: visitorId } });
-	if (count >= MAX_SAVED) return { ok: false, reason: 'limit' };
+	const countRows = await query<{ count: number }>(
+		`SELECT COUNT(*)::int AS count FROM saved_searches WHERE visitor_id = $1`,
+		[visitorId]
+	);
+	if (Number(countRows[0]?.count ?? 0) >= MAX_SAVED) return { ok: false, reason: 'limit' };
 
 	const stored = filtersToStored(filters);
-	const existing = await db.savedSearch.findFirst({
-		where: { visitor_id: visitorId, filters: { equals: stored } }
-	});
-	if (existing) return { ok: false, reason: 'duplicate' };
+	const existing = await query<{ id: string }>(
+		`SELECT id FROM saved_searches
+		 WHERE visitor_id = $1 AND filters = $2::jsonb
+		 LIMIT 1`,
+		[visitorId, JSON.stringify(stored)]
+	);
+	if (existing[0]) return { ok: false, reason: 'duplicate' };
 
-	await db.savedSearch.create({
-		data: {
-			visitor_id: visitorId,
-			label: label?.trim() || filtersToLabel(filters),
-			filters: stored
-		}
-	});
+	await execute(
+		`INSERT INTO saved_searches (id, visitor_id, label, filters, email_subscribed, created_at)
+		 VALUES ($1, $2, $3, $4::jsonb, false, NOW())`,
+		[
+			crypto.randomUUID(),
+			visitorId,
+			label?.trim() || filtersToLabel(filters),
+			JSON.stringify(stored)
+		]
+	);
 
 	return { ok: true };
 }
 
 export async function deleteSavedSearch(visitorId: string, id: string): Promise<boolean> {
-	const result = await db.savedSearch.deleteMany({
-		where: { id, visitor_id: visitorId }
-	});
-	return result.count > 0;
+	const count = await execute(
+		`DELETE FROM saved_searches WHERE id = $1 AND visitor_id = $2`,
+		[id, visitorId]
+	);
+	return count > 0;
 }

@@ -1,18 +1,13 @@
-import type { Prisma } from '$lib/server/generated/prisma/client';
-import db from '$lib/server/db';
 import { logSearch } from '$lib/server/search-log';
 import type { JobQueryTracking } from '$lib/server/request-context';
-import {
-	getJobCategoryPage,
-	getJobCategoryTags
-} from '$lib/job-category-pages';
-import { getDomicileRegion, selectedDomicileRegions } from '$lib/domicile-regions';
-import { buildJobCategoryTagWhere, getTagCountsBySlugs } from '$lib/server/job-category-jobs';
+import { getJobCategoryTags } from '$lib/job-category-pages';
+import { selectedDomicileRegions } from '$lib/domicile-regions';
+import { getTagCountsBySlugs } from '$lib/server/job-category-jobs';
 import { DEGREE_SPECIALIZATIONS } from '$lib/degree-specializations';
 import { PORTAL_OPTIONS } from '$lib/filter-static-options';
-import { JOB_PORTAL_BY_LABEL } from '$lib/job-portals';
 import { toListJobs, type ListJob } from '$lib/server/job-list-dto';
 import { query } from '$lib/server/db';
+import { ident } from '$lib/server/sql';
 import {
 	buildJobOrderBySql,
 	buildJobWhereSql,
@@ -42,7 +37,6 @@ import {
 	type FilterParams,
 	type GenderKind,
 	type AgeMaxPreset,
-	expandGradeFilter,
 	normalizeGradeFilter
 } from '$lib/jobs-utils';
 
@@ -444,27 +438,6 @@ const JOB_INTEREST_TAXONOMY: {
 	}
 ];
 
-/** Text columns searched by the drawer keyword filter. */
-const PRIMARY_KEYWORD_FIELDS = [
-	'title',
-	'department',
-	'project_program_name'
-] as const satisfies readonly (keyof Prisma.JobPostingsWhereInput)[];
-
-/** Text columns searched by the global `q` keyword (partial substring, case-insensitive). */
-const SEARCHABLE_TEXT_FIELDS = [
-	'title',
-	'department',
-	'project_program_name',
-	'posted_by',
-	'employment_type',
-	'grade',
-	'degrees',
-	'degree_area',
-	'donor_name',
-	'application_postal_address'
-] as const satisfies readonly (keyof Prisma.JobPostingsWhereInput)[];
-
 let filterOptionsCache: { data: FilterOptions; expiresAt: number } | null = null;
 let closingOnDatesCache: { data: string[]; expiresAt: number } | null = null;
 let postedOnDatesCache: { data: string[]; expiresAt: number } | null = null;
@@ -644,368 +617,6 @@ export function filtersAreActive(filters: JobFilters): boolean {
 	);
 }
 
-type KeywordField =
-	| (typeof SEARCHABLE_TEXT_FIELDS)[number]
-	| (typeof PRIMARY_KEYWORD_FIELDS)[number];
-
-function partialMatchInField(field: KeywordField, term: string): Prisma.JobPostingsWhereInput {
-	return { [field]: { contains: term, mode: 'insensitive' as const } };
-}
-
-function buildKeywordWhereForFields(
-	fields: readonly KeywordField[],
-	q: string
-): Prisma.JobPostingsWhereInput {
-	const phrase = q.trim();
-	if (!phrase) return { OR: [] };
-
-	const or: Prisma.JobPostingsWhereInput[] = [
-		{
-			OR: fields.map((field) => partialMatchInField(field, phrase))
-		}
-	];
-
-	const tokens = phrase
-		.split(/\s+/)
-		.map((token) => token.trim())
-		.filter(Boolean);
-	if (tokens.length > 1) {
-		or.push({
-			OR: fields.map((field) => ({
-				AND: tokens.map((token) => partialMatchInField(field, token))
-			})) as Prisma.JobPostingsWhereInput[]
-		});
-	}
-
-	return { OR: or };
-}
-
-/** Match when the query appears as a contiguous substring in any searchable column. */
-function partialPhraseInAnyField(phrase: string): Prisma.JobPostingsWhereInput {
-	return {
-		OR: SEARCHABLE_TEXT_FIELDS.map((field) => partialMatchInField(field, phrase))
-	};
-}
-
-/**
- * Multi-word fallback: every token must partially match within the same column
- * (avoids cross-field token pairing that made results too broad).
- */
-function partialTokensInSameField(phrase: string): Prisma.JobPostingsWhereInput | null {
-	const tokens = phrase
-		.split(/\s+/)
-		.map((token) => token.trim())
-		.filter(Boolean);
-	if (tokens.length <= 1) return null;
-
-	return {
-		OR: SEARCHABLE_TEXT_FIELDS.map((field) => ({
-			AND: tokens.map((token) => partialMatchInField(field, token))
-		})) as Prisma.JobPostingsWhereInput[]
-	};
-}
-
-function buildKeywordWhere(q: string): Prisma.JobPostingsWhereInput {
-	const phrase = q.trim();
-	if (!phrase) return { OR: [] };
-
-	const or: Prisma.JobPostingsWhereInput[] = [partialPhraseInAnyField(phrase)];
-	const sameField = partialTokensInSameField(phrase);
-	if (sameField) or.push(sameField);
-
-	return { OR: or };
-}
-
-/** Match a gender kind without treating "female" as "male". */
-function genderMatchWhere(kind: GenderKind): Prisma.JobPostingsWhereInput {
-	if (kind === 'male') {
-		return {
-			OR: [
-				{ gender: { equals: 'male', mode: 'insensitive' } },
-				{ gender: { equals: 'm', mode: 'insensitive' } },
-				{ gender: { startsWith: 'male,', mode: 'insensitive' } },
-				{ gender: { contains: ', male', mode: 'insensitive' } },
-				{ gender: { contains: ',male', mode: 'insensitive' } }
-			]
-		};
-	}
-	if (kind === 'female') {
-		return {
-			OR: [
-				{ gender: { contains: 'female', mode: 'insensitive' } },
-				{ gender: { equals: 'f', mode: 'insensitive' } },
-				{ gender: { startsWith: 'f,', mode: 'insensitive' } },
-				{ gender: { contains: ', f', mode: 'insensitive' } }
-			]
-		};
-	}
-	return { gender: { contains: 'trans', mode: 'insensitive' } };
-}
-
-/** Only postings marked active in source data (`is_active = 1`). */
-export const IS_ACTIVE_JOB: Prisma.JobPostingsWhereInput = { is_active: 1 };
-
-export function buildJobWhere(filters: JobFilters): Prisma.JobPostingsWhereInput {
-	const and: Prisma.JobPostingsWhereInput[] = [];
-
-	// Active-only unless "Include Expired Job" is on (`show_expired`).
-	if (!filters.show_expired) {
-		and.push(IS_ACTIVE_JOB);
-	}
-	and.push({ row_id: { not: null } });
-
-	// Specialization / degrees — comma-delimited strings; match any selected value
-	if (filters.degree_areas.length) {
-		const degreeOr: Prisma.JobPostingsWhereInput[] = [];
-		for (const area of filters.degree_areas) {
-			degreeOr.push(
-				{ degree_area: { contains: area, mode: 'insensitive' } },
-				{ degrees: { contains: area, mode: 'insensitive' } }
-			);
-		}
-		and.push({ OR: degreeOr });
-	}
-
-	// Personalized fuzzy degree match (profile degree_title / degree_specialization)
-	if (filters.personalized_degree_terms.length) {
-		const fuzzyOr: Prisma.JobPostingsWhereInput[] = [];
-		for (const term of filters.personalized_degree_terms) {
-			const phrase = term.trim();
-			if (!phrase) continue;
-			fuzzyOr.push(
-				{ degree_area: { contains: phrase, mode: 'insensitive' } },
-				{ degrees: { contains: phrase, mode: 'insensitive' } }
-			);
-		}
-		if (fuzzyOr.length) {
-			and.push({ OR: fuzzyOr });
-		}
-	}
-
-	// Education level — free-text with casing variance; contains is more reliable than exact
-	if (filters.education_level) {
-		and.push({
-			education_level: { contains: filters.education_level, mode: 'insensitive' }
-		});
-	}
-
-	if (isQualificationFilterActive(filters)) {
-		and.push({
-			qualification_level: { in: selectedQualificationLevels(filters) }
-		});
-	}
-
-	if (filters.ad_date) {
-		and.push({ ad_date: new Date(`${filters.ad_date}T00:00:00.000Z`) });
-	}
-
-	if (filters.closing_on) {
-		and.push({ last_date_to_apply: new Date(`${filters.closing_on}T00:00:00.000Z`) });
-	}
-
-	if (filters.posted_by) {
-		and.push({ posted_by: { equals: filters.posted_by, mode: 'insensitive' } });
-	}
-
-	if (filters.donor_name) {
-		and.push({ donor_name: { equals: filters.donor_name, mode: 'insensitive' } });
-	}
-
-	if (filters.portal) {
-		const portal = JOB_PORTAL_BY_LABEL.get(filters.portal);
-		if (portal?.postedByMatch) {
-			and.push({ posted_by: { equals: portal.postedByMatch } });
-		} else {
-			const portalMatch = portal?.urlWebTitleMatch ?? filters.portal;
-			and.push({ url_web_title: { contains: portalMatch, mode: 'insensitive' } });
-		}
-	}
-
-	if (filters.gender) {
-		and.push(genderMatchWhere(filters.gender));
-	}
-
-	// Grade — group keys expand to several grade_derived values; single values match exactly
-	if (filters.grade) {
-		const grades = expandGradeFilter(filters.grade);
-		and.push(
-			grades.length === 1
-				? {
-						OR: [
-							{ grade_derived: { equals: grades[0], mode: 'insensitive' } },
-							{ grade: { equals: grades[0], mode: 'insensitive' } }
-						]
-					}
-				: { grade_derived: { in: grades } }
-		);
-	}
-
-	// Age: show jobs with no age limit, or where the user meets min/max requirements.
-	if (filters.age != null) {
-		const userAge = clampAgeFilter(filters.age);
-		and.push({
-			OR: [
-				{ AND: [{ min_age: null }, { max_age: null }] },
-				{
-					AND: [
-						{ OR: [{ min_age: null }, { min_age: { lte: userAge } }] },
-						{ OR: [{ max_age: null }, { max_age: { gte: userAge } }] }
-					]
-				}
-			]
-		});
-	}
-
-	if (filters.place_of_posting) {
-		and.push({
-			place_of_posting: { contains: filters.place_of_posting, mode: 'insensitive' }
-		});
-	}
-
-	if (filters.domicile.length) {
-		and.push({
-			OR: filters.domicile.map((value) => ({
-				domicile: { contains: value, mode: 'insensitive' as const }
-			}))
-		});
-	}
-
-	if (filters.domicile_region.length) {
-		const regionOr: Prisma.JobPostingsWhereInput[] = [];
-		let includeOpenToAll = false;
-		for (const key of filters.domicile_region) {
-			const region = getDomicileRegion(key);
-			if (!region) continue;
-			regionOr.push({ [region.column]: 1 });
-			// Specific domicile also matches ads open to any domicile.
-			if (region.key !== 'any') includeOpenToAll = true;
-		}
-		if (includeOpenToAll) regionOr.push({ domicile_any: 1 });
-		if (regionOr.length) and.push({ OR: regionOr });
-	}
-
-	if (filters.tag.length) {
-		const tagOr: Prisma.JobPostingsWhereInput[] = [];
-		for (const slug of filters.tag) {
-			const category = getJobCategoryPage(slug);
-			if (category) {
-				tagOr.push(
-					buildJobCategoryTagWhere(category, { closing_on: filters.closing_on })
-				);
-			}
-		}
-		if (tagOr.length) and.push({ OR: tagOr });
-	}
-
-	if (filters.department) {
-		and.push({ department: { equals: filters.department, mode: 'insensitive' } });
-	}
-
-	if (filters.program) {
-		and.push({
-			project_program_name: { contains: filters.program, mode: 'insensitive' }
-		});
-	}
-
-	if (isCollarFilterActive(filters)) {
-		const collars = selectedCollars(filters);
-		and.push({
-			OR: collars.map((level) => ({
-				collar: { equals: level, mode: 'insensitive' as const }
-			}))
-		});
-	}
-
-	if (filters.province != null) {
-		and.push({ province: filters.province });
-	}
-
-	if (filters.keyword) {
-		and.push(buildKeywordWhereForFields(PRIMARY_KEYWORD_FIELDS, filters.keyword));
-	}
-
-	if (filters.q) {
-		and.push(buildKeywordWhere(filters.q));
-	}
-
-	const salaryFrom = filters.salary_from ?? filters.min_salary;
-	const salaryTo = filters.salary_to;
-	if (salaryFrom != null || salaryTo != null) {
-		const listed: Prisma.JobPostingsWhereInput = {
-			salary_estimated: {
-				...(salaryFrom != null && salaryFrom > 0 ? { gte: salaryFrom } : {}),
-				...(salaryTo != null ? { lte: salaryTo } : {})
-			}
-		};
-		if (salaryFrom == null || salaryFrom <= 0) {
-			and.push({ OR: [listed, { salary_estimated: null }] });
-		} else {
-			and.push(listed);
-		}
-	} else if (filters.has_salary) {
-		and.push({ salary: { not: null } });
-	}
-
-	if (filters.permanent_only) {
-		and.push({ employment_type: { equals: 'Permanent', mode: 'insensitive' } });
-	}
-
-	// Male profile (personalized): hide female-only / women-only postings; keep male, both, or unspecified.
-	if (filters.exclude_female_only) {
-		const maleEligible = genderMatchWhere('male');
-		and.push({
-			AND: [
-				{
-					OR: [{ is_women_only_job: null }, { is_women_only_job: { not: 1 } }]
-				},
-				{
-					OR: [
-						{ gender: null },
-						{ gender: { equals: '' } },
-						...(Array.isArray(maleEligible.OR) ? maleEligible.OR : [maleEligible]),
-						{
-							AND: [
-								{ NOT: { gender: { contains: 'female', mode: 'insensitive' } } },
-								{ NOT: { gender: { equals: 'f', mode: 'insensitive' } } },
-								{ NOT: { gender: { startsWith: 'f,', mode: 'insensitive' } } },
-								{ NOT: { gender: { contains: ', f', mode: 'insensitive' } } },
-								{ NOT: { gender: { contains: 'trans', mode: 'insensitive' } } }
-							]
-						}
-					]
-				}
-			]
-		});
-	}
-
-	if (filters.women_only) {
-		and.push({ gender: { contains: 'Female', mode: 'insensitive' } });
-	}
-
-	if (filters.transgender_applicable) {
-		and.push({ gender: { contains: 'Transgender', mode: 'insensitive' } });
-	}
-
-	if (filters.disability_quota) {
-		and.push({ disability_quota: true });
-	}
-
-	if (filters.minority_quota) {
-		and.push({ minority_quota: true });
-	}
-
-	// last_date_to_apply is DateTime (@db.Date) — compare with a Date, not a YYYY-MM-DD string
-	if (!filters.show_expired) {
-		const startOfToday = new Date();
-		startOfToday.setUTCHours(0, 0, 0, 0);
-		and.push({
-			OR: [{ last_date_to_apply: null }, { last_date_to_apply: { gte: startOfToday } }]
-		});
-	}
-
-	return { AND: and };
-}
-
 function maybeLogJobSearch(
 	filters: JobFilters,
 	result: ListJobsResult,
@@ -1090,15 +701,84 @@ async function queryListPage(
 	return toListJobs(jobs as unknown as Parameters<typeof toListJobs>[0]);
 }
 
-export async function getJobBySlug(slug: string) {
+export type JobPostingRow = {
+	row_id: number | null;
+	slug: string;
+	active: boolean | null;
+	title: string | null;
+	department: string | null;
+	collar: string | null;
+	qualification_level: number | null;
+	degrees: string | null;
+	degree_area: string | null;
+	education_level: string | null;
+	education_years: number | null;
+	certifications: string | null;
+	license_required: string | null;
+	place_of_posting: string | null;
+	domicile: string | null;
+	experience: number | null;
+	gender: string | null;
+	is_quota_basis: boolean | null;
+	disability_quota: boolean | null;
+	minority_quota: boolean | null;
+	salary: number | null;
+	salary_estimated: number | null;
+	last_date_to_apply: Date | string | null;
+	application_postal_address: string | null;
+	source_file: string | null;
+	file_creation_date: Date | string | null;
+	province: string | null;
+	file_path: string | null;
+	employment_type: string | null;
+	application_online_address: string | null;
+	ad_code: string | null;
+	url: string | null;
+	posted_by: string | null;
+	vacancies: number | null;
+	application_fee: string | null;
+	challan_fee_amount: number | null;
+	max_age: number | null;
+	notes: string | null;
+	project_program_name: string | null;
+	email: string | null;
+	grade: string | null;
+	grade_derived: string | null;
+	age_relaxation: string | null;
+	min_age: number | null;
+	apply_within_days: number | null;
+	female_headcount: number | null;
+	news_source: string | null;
+	donor_name: string | null;
+	male_headcount: number | null;
+	disparity_quota: boolean | null;
+	license_root: boolean | null;
+	cloudflare_file_path: string | null;
+	ad_date: Date | string | null;
+	url_web_title: string | null;
+	is_active: number | null;
+	ad_slug: string | null;
+	is_women_only_job: number | null;
+	is_transgender_only_job: number | null;
+};
+
+export async function getJobBySlug(slug: string): Promise<JobPostingRow | null> {
 	const key = slug.trim();
 	if (!key) return null;
-	return db.jobPostings.findUnique({ where: { slug: key } });
+	const rows = await query<JobPostingRow>(
+		`SELECT * FROM "JobPostings" WHERE ${ident('slug')} = $1`,
+		[key]
+	);
+	return rows[0] ?? null;
 }
 
-export async function getJobById(rowId: number) {
+export async function getJobById(rowId: number): Promise<JobPostingRow | null> {
 	if (!Number.isInteger(rowId) || rowId < 1) return null;
-	return db.jobPostings.findFirst({ where: { row_id: rowId } });
+	const rows = await query<JobPostingRow>(
+		`SELECT * FROM "JobPostings" WHERE ${ident('row_id')} = $1 LIMIT 1`,
+		[rowId]
+	);
+	return rows[0] ?? null;
 }
 
 /** Unique grade_derived values from active postings, sorted A–Z (case-insensitive). */
@@ -1140,7 +820,7 @@ export async function getFilterOptions(): Promise<FilterOptions> {
 		return filterOptionsCache.data;
 	}
 
-	// Multi-value CSV fields: aggregate in Postgres (Prisma cannot unnest). Grades use groupBy.
+	const activeSql = `${ident('is_active')} = 1`;
 	const [degree_areas, degrees, education_levels, places, domiciles, gradeRows, salaryAgg] =
 		await Promise.all([
 			rankActiveMultiValueParts('degree_area', FILTER_OPTIONS_CAP),
@@ -1148,18 +828,17 @@ export async function getFilterOptions(): Promise<FilterOptions> {
 			rankActiveMultiValueParts('education_level', FILTER_OPTIONS_CAP),
 			rankActiveMultiValueParts('place_of_posting', FILTER_OPTIONS_CAP),
 			distinctActiveMultiValueParts('domicile'),
-			db.jobPostings.groupBy({
-				by: ['grade_derived'],
-				where: {
-					AND: [IS_ACTIVE_JOB, { grade_derived: { not: null } }]
-				}
-			}),
-			db.jobPostings.aggregate({
-				where: {
-					AND: [IS_ACTIVE_JOB, { salary_estimated: { not: null } }]
-				},
-				_max: { salary_estimated: true }
-			})
+			query<{ grade_derived: string | null }>(
+				`SELECT ${ident('grade_derived')}
+				 FROM "JobPostings"
+				 WHERE ${activeSql} AND ${ident('grade_derived')} IS NOT NULL
+				 GROUP BY ${ident('grade_derived')}`
+			),
+			query<{ salary_max: number | null }>(
+				`SELECT MAX(${ident('salary_estimated')})::int AS salary_max
+				 FROM "JobPostings"
+				 WHERE ${activeSql} AND ${ident('salary_estimated')} IS NOT NULL`
+			)
 		]);
 
 	const data: FilterOptions = {
@@ -1171,7 +850,7 @@ export async function getFilterOptions(): Promise<FilterOptions> {
 		places,
 		domiciles,
 		portals: [...PORTAL_OPTIONS],
-		salary_max: salaryAgg._max.salary_estimated ?? 0
+		salary_max: salaryAgg[0]?.salary_max ?? 0
 	};
 
 	filterOptionsCache = { data, expiresAt: now + FILTER_OPTIONS_TTL_MS };
@@ -1194,22 +873,17 @@ export async function getClosingOnDates(): Promise<string[]> {
 	const endOfWindow = new Date(startOfToday);
 	endOfWindow.setUTCDate(endOfWindow.getUTCDate() + 45);
 
-	const rows = await db.jobPostings.groupBy({
-		by: ['last_date_to_apply'],
-		where: {
-			AND: [
-				IS_ACTIVE_JOB,
-				{
-					last_date_to_apply: {
-						not: null,
-						gte: startOfToday,
-						lte: endOfWindow
-					}
-				}
-			]
-		},
-		orderBy: { last_date_to_apply: 'asc' }
-	});
+	const rows = await query<{ last_date_to_apply: Date }>(
+		`SELECT ${ident('last_date_to_apply')}
+		 FROM "JobPostings"
+		 WHERE ${ident('is_active')} = 1
+		   AND ${ident('last_date_to_apply')} IS NOT NULL
+		   AND ${ident('last_date_to_apply')} >= $1::date
+		   AND ${ident('last_date_to_apply')} <= $2::date
+		 GROUP BY ${ident('last_date_to_apply')}
+		 ORDER BY ${ident('last_date_to_apply')} ASC`,
+		[startOfToday, endOfWindow]
+	);
 
 	const data = rows
 		.map((row) => toDateKey(row.last_date_to_apply))
@@ -1229,14 +903,14 @@ export async function getPostedOnDates(): Promise<string[]> {
 		return postedOnDatesCache.data;
 	}
 
-	const rows = await db.jobPostings.groupBy({
-		by: ['ad_date'],
-		where: {
-			AND: [IS_ACTIVE_JOB, { ad_date: { not: null } }]
-		},
-		orderBy: { ad_date: 'desc' },
-		take: 14
-	});
+	const rows = await query<{ ad_date: Date }>(
+		`SELECT ${ident('ad_date')}
+		 FROM "JobPostings"
+		 WHERE ${ident('is_active')} = 1 AND ${ident('ad_date')} IS NOT NULL
+		 GROUP BY ${ident('ad_date')}
+		 ORDER BY ${ident('ad_date')} DESC
+		 LIMIT 14`
+	);
 
 	const data = rows
 		.map((row) => toDateKey(row.ad_date))
@@ -1297,7 +971,7 @@ function browseBaseFilters(partial: Partial<JobFilters> = {}): JobFilters {
 }
 
 async function countJobsMatching(partial: Partial<JobFilters>): Promise<number> {
-	return db.jobPostings.count({ where: buildJobWhere(browseBaseFilters(partial)) });
+	return countJobs(browseBaseFilters(partial));
 }
 
 /**
@@ -1310,45 +984,43 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 		return browseCountsCache.data;
 	}
 
-	const browseWhere = buildJobWhere(browseBaseFilters());
+	const { whereSql, params: browseParams } = buildJobWhereSql(browseBaseFilters());
 	const countConcurrency = 2;
+
+	const andNotNull = (column: string) =>
+		whereSql
+			? `${whereSql} AND ${ident(column)} IS NOT NULL`
+			: `WHERE ${ident(column)} IS NOT NULL`;
 
 	const [adDateGroups, postedByGroups, donorGroups, educationLevelParts, degreeAreaParts, degreeParts] =
 		await Promise.all([
-			db.jobPostings
-				.groupBy({
-					by: ['ad_date'],
-					where: {
-						AND: [browseWhere, { ad_date: { not: null } }]
-					},
-					_count: { _all: true },
-					orderBy: { ad_date: 'desc' },
-					take: 14
-				})
-				.catch(() => [] as { ad_date: Date | null; _count: { _all: number } }[]),
-			db.jobPostings
-				.groupBy({
-					by: ['posted_by'],
-					where: {
-						AND: [browseWhere, { posted_by: { not: null } }]
-					},
-					_count: { _all: true },
-					orderBy: { _count: { posted_by: 'desc' } },
-					take: FILTER_OPTIONS_CAP
-				})
-				.catch(() => [] as { posted_by: string | null; _count: { _all: number } }[]),
-			db.jobPostings
-				.groupBy({
-					by: ['donor_name'],
-					where: {
-						AND: [browseWhere, { donor_name: { not: null } }]
-					},
-					_count: { _all: true },
-					orderBy: { _count: { donor_name: 'desc' } },
-					take: FILTER_OPTIONS_CAP
-				})
-				.catch(() => [] as { donor_name: string | null; _count: { _all: number } }[]),
-			// CSV fields: DB-level unnest counts (avoids N× countJobsMatching + JS frequencyRank).
+			query<{ ad_date: Date | null; count: number }>(
+				`SELECT ${ident('ad_date')}, COUNT(*)::int AS count
+				 FROM "JobPostings"
+				 ${andNotNull('ad_date')}
+				 GROUP BY ${ident('ad_date')}
+				 ORDER BY ${ident('ad_date')} DESC
+				 LIMIT 14`,
+				browseParams
+			).catch(() => [] as { ad_date: Date | null; count: number }[]),
+			query<{ posted_by: string | null; count: number }>(
+				`SELECT ${ident('posted_by')}, COUNT(*)::int AS count
+				 FROM "JobPostings"
+				 ${andNotNull('posted_by')}
+				 GROUP BY ${ident('posted_by')}
+				 ORDER BY count DESC
+				 LIMIT $${browseParams.length + 1}`,
+				[...browseParams, FILTER_OPTIONS_CAP]
+			).catch(() => [] as { posted_by: string | null; count: number }[]),
+			query<{ donor_name: string | null; count: number }>(
+				`SELECT ${ident('donor_name')}, COUNT(*)::int AS count
+				 FROM "JobPostings"
+				 ${andNotNull('donor_name')}
+				 GROUP BY ${ident('donor_name')}
+				 ORDER BY count DESC
+				 LIMIT $${browseParams.length + 1}`,
+				[...browseParams, FILTER_OPTIONS_CAP]
+			).catch(() => [] as { donor_name: string | null; count: number }[]),
 			countActiveMultiValueParts('education_level', { cap: FILTER_OPTIONS_CAP }),
 			countActiveMultiValueParts('degree_area', { cap: FILTER_OPTIONS_CAP }),
 			countActiveMultiValueParts('degrees', { cap: FILTER_OPTIONS_CAP })
@@ -1424,7 +1096,7 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 			return {
 				value,
 				label: formatDateLabel(value) ?? value,
-				count: row._count._all
+				count: row.count
 			};
 		})
 		.filter((row): row is BrowseAdDateLink => Boolean(row));
@@ -1433,7 +1105,7 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 		.map((row) => {
 			const label = row.posted_by?.trim();
 			if (!label) return null;
-			return { label, count: row._count._all };
+			return { label, count: row.count };
 		})
 		.filter((row): row is BrowsePostedByLink => Boolean(row));
 
@@ -1441,7 +1113,7 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 		.map((row) => {
 			const label = row.donor_name?.trim();
 			if (!label || label.toUpperCase() === 'NA' || label === '-') return null;
-			return { label, count: row._count._all };
+			return { label, count: row.count };
 		})
 		.filter((row): row is BrowseDonorLink => Boolean(row));
 

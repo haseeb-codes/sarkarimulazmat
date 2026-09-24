@@ -1,5 +1,3 @@
-import type { Ads } from '$lib/server/generated/prisma/client';
-
 /** Public ad shape for browse lists and SvelteKit hydration. */
 export type ListAd = {
 	ad_slug: string;
@@ -18,19 +16,29 @@ export type AdDetail = ListAd & {
 	cloudflare_file_path: string | null;
 };
 
-type ListAdSource = Pick<
-	Ads,
-	| 'ad_slug'
-	| 'ad_code'
-	| 'ad_headline'
-	| 'vacancies'
-	| 'posted_by'
-	| 'last_date_to_apply'
-	| 'file_creation_date'
->;
+type ListAdSource = {
+	ad_slug: string;
+	ad_code: string | null;
+	ad_headline: string | null;
+	vacancies: number | null;
+	posted_by: string | null;
+	last_date_to_apply: Date | string | null;
+	file_creation_date: Date | string | null;
+};
 
-function toDateKey(value: Date | null | undefined): string | null {
-	return value ? value.toISOString().slice(0, 10) : null;
+type AdDetailSource = ListAdSource & {
+	ad_content: string | null;
+	ad_full_text_summary: string | null;
+	cloudflare_file_path: string | null;
+};
+
+function toDateKey(value: Date | string | null | undefined): string | null {
+	if (value == null) return null;
+	if (value instanceof Date) {
+		return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+	}
+	const s = String(value);
+	return s.length >= 10 ? s.slice(0, 10) : s || null;
 }
 
 export function toListAd(ad: ListAdSource): ListAd {
@@ -49,21 +57,7 @@ export function toListAds(ads: ListAdSource[]): ListAd[] {
 	return ads.map(toListAd);
 }
 
-export function toAdDetail(
-	ad: Pick<
-		Ads,
-		| 'ad_slug'
-		| 'ad_code'
-		| 'ad_headline'
-		| 'vacancies'
-		| 'posted_by'
-		| 'last_date_to_apply'
-		| 'file_creation_date'
-		| 'ad_content'
-		| 'ad_full_text_summary'
-		| 'cloudflare_file_path'
-	>
-): AdDetail {
+export function toAdDetail(ad: AdDetailSource): AdDetail {
 	return {
 		...toListAd(ad),
 		ad_content: ad.ad_content,

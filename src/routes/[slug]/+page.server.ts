@@ -3,7 +3,7 @@ import type { PageServerLoad } from './$types';
 import { getJobCategoryPage } from '$lib/job-category-pages';
 import { loadJobCategoryJobs, TAG_SHARE_PAGE_SIZE } from '$lib/server/job-category-jobs';
 import { parseSocialImagePage } from '$lib/social-job-images';
-import db from '$lib/server/db';
+import { query } from '$lib/server/db';
 import {
 	listJobs,
 	getClosingOnDates,
@@ -21,6 +21,16 @@ import {
 	selectedQualificationLevels,
 	toDateKey
 } from '$lib/jobs-utils';
+
+type CategoryPageRow = {
+	slug: string;
+	title: string;
+	h1: string;
+	meta_description: string;
+	intro_content: string;
+	filters: unknown;
+	is_indexed: boolean;
+};
 
 export const load: PageServerLoad = async ({ params, url, locals }) => {
 	const jobCategory = getJobCategoryPage(params.slug);
@@ -46,9 +56,13 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 		};
 	}
 
-	const category = await db.categoryPage.findUnique({
-		where: { slug: params.slug }
-	});
+	const categoryRows = await query<CategoryPageRow>(
+		`SELECT slug, title, h1, meta_description, intro_content, filters, is_indexed
+		 FROM category_pages
+		 WHERE slug = $1`,
+		[params.slug]
+	);
+	const category = categoryRows[0];
 
 	if (!category || !category.is_indexed) {
 		error(404, 'Category not found');

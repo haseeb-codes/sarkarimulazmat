@@ -1,66 +1,43 @@
 import 'dotenv/config';
-import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
-import { PrismaClient } from '../src/lib/server/generated/prisma/client.ts';
 
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 2 });
-const prisma = new PrismaClient({ adapter: new PrismaPg(pool) });
 
-const total = await prisma.jobPostings.count();
-const sample = await prisma.jobPostings.findMany({
-	take: 10,
-	orderBy: { file_creation_date: 'desc' },
-	select: {
-		row_id: true,
-		title: true,
-		degree_area: true,
-		degrees: true,
-		education_level: true,
-		qualification_level: true,
-		grade: true,
-		min_age: true,
-		max_age: true,
-		place_of_posting: true,
-		domicile: true,
-		active: true,
-		last_date_to_apply: true,
-		file_creation_date: true,
-		department: true
-	}
-});
+try {
+	const total = await pool.query<{ count: number }>(
+		`SELECT COUNT(*)::int AS count FROM "JobPostings"`
+	);
+	const sample = await pool.query(
+		`SELECT row_id, title, degree_area, degrees, education_level, qualification_level,
+		        grade, min_age, max_age, place_of_posting, domicile, active,
+		        last_date_to_apply, file_creation_date, department
+		 FROM "JobPostings"
+		 ORDER BY file_creation_date DESC NULLS LAST
+		 LIMIT 10`
+	);
+	const distinctEdu = await pool.query(
+		`SELECT DISTINCT education_level
+		 FROM "JobPostings"
+		 WHERE education_level IS NOT NULL
+		 LIMIT 50`
+	);
+	const distinctGrade = await pool.query(
+		`SELECT DISTINCT grade
+		 FROM "JobPostings"
+		 WHERE grade IS NOT NULL
+		 LIMIT 50`
+	);
 
-const distinctEdu = await prisma.jobPostings.findMany({
-	where: { education_level: { not: null } },
-	distinct: ['education_level'],
-	select: { education_level: true },
-	take: 50
-});
-const distinctGrade = await prisma.jobPostings.findMany({
-	where: { grade: { not: null } },
-	distinct: ['grade'],
-	select: { grade: true },
-	take: 50
-});
-
-const withDegrees = await prisma.jobPostings.findMany({
-	where: { OR: [{ degree_area: { not: null } }, { degrees: { not: null } }] },
-	take: 15,
-	select: { degree_area: true, degrees: true }
-});
-
-console.log(
-	JSON.stringify(
-		{
-			total,
-			sample,
-			education_levels: distinctEdu.map((e) => e.education_level),
-			grades: distinctGrade.map((g) => g.grade),
-			degreeSamples: withDegrees
-		},
-		null,
-		2
-	)
-);
-
-await prisma.$disconnect();
-await pool.end();
+	console.log('total', total.rows[0]?.count);
+	console.log('sample', sample.rows);
+	console.log(
+		'education_levels',
+		distinctEdu.rows.map((r) => r.education_level)
+	);
+	console.log(
+		'grades',
+		distinctGrade.rows.map((r) => r.grade)
+	);
+} finally {
+	await pool.end();
+}
