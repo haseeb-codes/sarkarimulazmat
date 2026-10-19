@@ -1,4 +1,5 @@
 import { query } from '$lib/server/db';
+import { withEdgeCache } from '$lib/server/edge-cache';
 import {
 	getJobCategoryTags,
 	HOME_PAGE_TAG_LABELS,
@@ -298,6 +299,33 @@ export type LoadJobCategoryJobsOpts = {
 	closing_on?: string | null;
 };
 
+const CATEGORY_JOBS_TTL_MS = 60 * 1000;
+const CATEGORY_JOBS_CACHE_MAX = 32;
+const categoryJobsCache = new Map<
+	string,
+	{ value: JobCategoryJobsAllResult | JobCategoryJobsPaginatedResult; expiresAt: number }
+>();
+
+function categoryJobsCacheKey(
+	category: JobCategoryFilter,
+	opts?: LoadJobCategoryJobsOpts
+): string {
+	return JSON.stringify({
+		column: category.column ?? null,
+		degree_area_terms: category.degree_area_terms ?? null,
+		title_terms: category.title_terms ?? null,
+		title_exclude_terms: category.title_exclude_terms ?? null,
+		degrees_terms: category.degrees_terms ?? null,
+		education_level_terms: category.education_level_terms ?? null,
+		latest_posted_day: category.latest_posted_day ?? false,
+		closing_soon_within_days: category.closing_soon_within_days ?? null,
+		transgender_applicable: category.transgender_applicable ?? false,
+		page: opts?.page ?? null,
+		pageSize: opts?.pageSize ?? null,
+		closing_on: opts?.closing_on ?? null
+	});
+}
+
 export async function loadJobCategoryJobs(
 	category: JobCategoryFilter,
 	opts: LoadJobCategoryJobsOpts & { page: number; pageSize?: number }
@@ -307,6 +335,31 @@ export async function loadJobCategoryJobs(
 	opts?: LoadJobCategoryJobsOpts
 ): Promise<JobCategoryJobsAllResult>;
 export async function loadJobCategoryJobs(
+	category: JobCategoryFilter,
+	opts?: LoadJobCategoryJobsOpts
+): Promise<JobCategoryJobsAllResult | JobCategoryJobsPaginatedResult> {
+	const key = categoryJobsCacheKey(category, opts);
+	const now = Date.now();
+	const mem = categoryJobsCache.get(key);
+	if (mem) {
+		categoryJobsCache.delete(key);
+		if (mem.expiresAt > now) {
+			categoryJobsCache.set(key, mem);
+			return mem.value;
+		}
+	}
+
+	const value = await withEdgeCache(`category-jobs:${key}`, () => queryCategoryJobs(category, opts));
+	categoryJobsCache.set(key, { value, expiresAt: now + CATEGORY_JOBS_TTL_MS });
+	while (categoryJobsCache.size > CATEGORY_JOBS_CACHE_MAX) {
+		const oldest = categoryJobsCache.keys().next().value;
+		if (oldest === undefined) break;
+		categoryJobsCache.delete(oldest);
+	}
+	return value;
+}
+
+async function queryCategoryJobs(
 	category: JobCategoryFilter,
 	opts?: LoadJobCategoryJobsOpts
 ): Promise<JobCategoryJobsAllResult | JobCategoryJobsPaginatedResult> {
@@ -404,7 +457,57 @@ export async function countJobCategoryJobs(category: JobCategoryFilter) {
 }
 
 const TAG_COUNT_TTL_MS = 5 * 60 * 1000;
+const TAG_COUNT_CHUNK = 20;
 const tagCountCache = new Map<string, { count: number; expiresAt: number }>();
+
+/** Category predicate only. Caller applies the active, non-expired WHERE. */
+function tagCountFilterSql(
+	category: JobCategoryFilter,
+	b: SqlBuilder,
+	postedDay: string | null
+): string {
+	let match: string | null;
+	if (category.latest_posted_day) {
+		match = postedDay
+			? latestPostedDaySql(postedDay, b)
+			: `${ident('row_id')} = ${b.param(-1)}`;
+	} else if (category.closing_soon_within_days != null) {
+		match = resolveClosingSoonSql(category.closing_soon_within_days, undefined, b);
+	} else {
+		match = categoryMatchSql(category, b);
+	}
+
+	if (category.title_exclude_terms?.length) {
+		const exclude = titleExcludeSql(category.title_exclude_terms, b);
+		return match ? b.andGroup([match, exclude]) : exclude;
+	}
+	return match ?? 'TRUE';
+}
+
+/** One scan per chunk, same counts as calling `countJobCategoryJobs` per tag. */
+async function countTagChunk(
+	tags: (JobCategoryFilter & { slug: string })[],
+	postedDay: string | null
+): Promise<Record<string, number>> {
+	const b = new SqlBuilder();
+	activeNonExpiredSql(b);
+	const selectList = tags
+		.map(
+			(tag, index) =>
+				`COUNT(*) FILTER (WHERE ${tagCountFilterSql(tag, b, postedDay)})::int AS c${index}`
+		)
+		.join(', ');
+	const rows = await query<Record<string, number | string>>(
+		`SELECT ${selectList} FROM "JobPostings" ${b.whereSql}`,
+		b.params
+	);
+	const row = rows[0] ?? {};
+	const counts: Record<string, number> = {};
+	tags.forEach((tag, index) => {
+		counts[tag.slug] = Number(row[`c${index}`] ?? 0);
+	});
+	return counts;
+}
 
 /** Counts for arbitrary category slugs — per-slug cache, unknown slugs omitted. */
 export async function getTagCountsBySlugs(slugs: string[]): Promise<Record<string, number>> {
@@ -424,18 +527,23 @@ export async function getTagCountsBySlugs(slugs: string[]): Promise<Record<strin
 	}
 
 	if (missing.length) {
-		const concurrency = 2;
-		let next = 0;
-		const workers = Array.from({ length: Math.min(concurrency, missing.length) }, async () => {
-			while (next < missing.length) {
-				const slug = missing[next++]!;
-				const tag = tagBySlug.get(slug)!;
-				const count = await countJobCategoryJobs(tag);
-				tagCountCache.set(slug, { count, expiresAt: now + TAG_COUNT_TTL_MS });
-				result[slug] = count;
+		const edgeKey = `tag-counts:${[...missing].sort().join(',')}`;
+		const edge = await withEdgeCache(edgeKey, async () => {
+			const tags = missing.map((slug) => tagBySlug.get(slug)!);
+			const postedDay = tags.some((tag) => tag.latest_posted_day)
+				? await resolveLatestPostedDay()
+				: null;
+			const counts: Record<string, number> = {};
+			for (let i = 0; i < tags.length; i += TAG_COUNT_CHUNK) {
+				Object.assign(counts, await countTagChunk(tags.slice(i, i + TAG_COUNT_CHUNK), postedDay));
 			}
+			return counts;
 		});
-		await Promise.all(workers);
+		for (const slug of missing) {
+			const count = edge[slug] ?? 0;
+			tagCountCache.set(slug, { count, expiresAt: now + TAG_COUNT_TTL_MS });
+			result[slug] = count;
+		}
 	}
 
 	return result;
@@ -448,17 +556,19 @@ export async function getTopTagCounts(): Promise<TagJobCount[]> {
 		return topTagsCache.data;
 	}
 
-	const tagBySlug = new Map(getJobCategoryTags().map((tag) => [tag.slug, tag]));
-	const counts = await getTagCountsBySlugs([...HOME_PAGE_TAG_SLUGS]);
-	const data = HOME_PAGE_TAG_SLUGS.map((slug) => {
-		const tag = tagBySlug.get(slug);
-		if (!tag) throw new Error(`Unknown home page tag slug: ${slug}`);
+	const data = await withEdgeCache('top-tag-counts', async () => {
+		const tagBySlug = new Map(getJobCategoryTags().map((tag) => [tag.slug, tag]));
+		const counts = await getTagCountsBySlugs([...HOME_PAGE_TAG_SLUGS]);
+		return HOME_PAGE_TAG_SLUGS.map((slug) => {
+			const tag = tagBySlug.get(slug);
+			if (!tag) throw new Error(`Unknown home page tag slug: ${slug}`);
 
-		return {
-			slug: tag.slug,
-			label: HOME_PAGE_TAG_LABELS[slug] ?? tag.label,
-			count: counts[slug] ?? 0
-		};
+			return {
+				slug: tag.slug,
+				label: HOME_PAGE_TAG_LABELS[slug] ?? tag.label,
+				count: counts[slug] ?? 0
+			};
+		});
 	});
 
 	topTagsCache = { data, expiresAt: now + TOP_TAGS_TTL_MS };

@@ -69,7 +69,7 @@
 </script>
 
 <form
-	class="flex h-9 overflow-hidden rounded-md border border-border bg-background shadow-sm focus-within:border-primary focus-within:ring-2 focus-within:ring-ring/50 lg:h-10 lg:rounded-lg lg:border-2 lg:focus-within:ring-3 xl:h-12"
+	class="flex h-9 overflow-hidden rounded-md border border-primary bg-background shadow-sm focus-within:ring-2 focus-within:ring-ring/50 lg:h-10 lg:rounded-lg lg:border-2 lg:focus-within:ring-3 xl:h-12"
 	role="search"
 	aria-label="Search jobs"
 	onsubmit={commitNow}

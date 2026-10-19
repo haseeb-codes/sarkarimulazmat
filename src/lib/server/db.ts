@@ -204,6 +204,19 @@ export function deferDb(task: Promise<unknown> | DeferredTask): void {
 	});
 }
 
+/** Keep a promise alive on Cloudflare without blocking the response. */
+export function scheduleBackground(task: Promise<unknown>): void {
+	const tracked = task.catch((err) => {
+		console.error('background task failed', err);
+	});
+	const store = dbAls.getStore();
+	if (store?.waitUntil) {
+		store.waitUntil(tracked);
+		return;
+	}
+	void tracked;
+}
+
 async function flushAndClose(store: DbStore): Promise<void> {
 	const tasks = store.pending.splice(0, store.pending.length);
 

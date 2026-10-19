@@ -5,9 +5,11 @@ import { selectedDomicileRegions } from '$lib/domicile-regions';
 import { getTagCountsBySlugs } from '$lib/server/job-category-jobs';
 import { DEGREE_SPECIALIZATIONS } from '$lib/degree-specializations';
 import { PORTAL_OPTIONS } from '$lib/filter-static-options';
+import { JOB_PORTAL_BY_LABEL } from '$lib/job-portals';
 import { toListJobs, type ListJob } from '$lib/server/job-list-dto';
+import { withEdgeCache, edgeCacheGet, edgeCacheSet } from '$lib/server/edge-cache';
 import { query } from '$lib/server/db';
-import { ident } from '$lib/server/sql';
+import { ident, ilikeContains, SqlBuilder } from '$lib/server/sql';
 import {
 	buildJobOrderBySql,
 	buildJobWhereSql,
@@ -217,6 +219,7 @@ type CacheEntry<T> = { value: T; expiresAt: number };
  */
 const listPageCache = new Map<string, CacheEntry<ListJob[]>>();
 const listCountCache = new Map<string, CacheEntry<number>>();
+const jobSlugCache = new Map<string, CacheEntry<JobPostingRow>>();
 
 async function cachedValue<T>(
 	cache: Map<string, CacheEntry<T>>,
@@ -628,14 +631,18 @@ function maybeLogJobSearch(
 	logSearch(filters, result.total, tracking);
 }
 
-/** Total matching jobs for the current filters — independent of pagination / row fetch. */
-export async function countJobs(filters: JobFilters): Promise<number> {
-	const { whereSql, params } = buildJobWhereSql(filters);
+async function countJobWhere(whereSql: string, params: unknown[]): Promise<number> {
 	const rows = await query<{ count: number | string }>(
 		`SELECT COUNT(*)::int AS count FROM "JobPostings" ${whereSql}`,
 		params
 	);
 	return Number(rows[0]?.count ?? 0);
+}
+
+/** Total matching jobs for the current filters — independent of pagination / row fetch. */
+export async function countJobs(filters: JobFilters): Promise<number> {
+	const { whereSql, params } = buildJobWhereSql(filters);
+	return countJobWhere(whereSql, params);
 }
 
 export async function listJobs(
@@ -648,16 +655,19 @@ export async function listJobs(
 	const pageKey = `page=${filters.page}|pageSize=${filters.pageSize}|sort=${filters.sort}|${whereKey}`;
 	const knownTotal = normalizeKnownTotal(options?.knownTotal);
 
+	const shareable = !filters.personalized;
 	const [jobs, total] = await Promise.all([
-		cachedValue(listPageCache, pageKey, () => queryListPage(filters, whereSql, params)),
+		cachedValue(listPageCache, pageKey, () =>
+			shareable
+				? withEdgeCache(`jobs-page:${pageKey}`, () => queryListPage(filters, whereSql, params))
+				: queryListPage(filters, whereSql, params)
+		),
 		knownTotal ??
-			cachedValue(listCountCache, whereKey, async () => {
-				const rows = await query<{ count: number | string }>(
-					`SELECT COUNT(*)::int AS count FROM "JobPostings" ${whereSql}`,
-					params
-				);
-				return Number(rows[0]?.count ?? 0);
-			})
+			cachedValue(listCountCache, whereKey, () =>
+				shareable
+					? withEdgeCache(`jobs-count:${whereKey}`, () => countJobWhere(whereSql, params))
+					: countJobWhere(whereSql, params)
+			)
 	]);
 
 	const result: ListJobsResult = {
@@ -765,11 +775,42 @@ export type JobPostingRow = {
 export async function getJobBySlug(slug: string): Promise<JobPostingRow | null> {
 	const key = slug.trim();
 	if (!key) return null;
+
+	const now = Date.now();
+	const mem = jobSlugCache.get(key);
+	if (mem && mem.expiresAt > now) {
+		jobSlugCache.delete(key);
+		jobSlugCache.set(key, mem);
+		return mem.value;
+	}
+
+	const edge = await edgeCacheGet<JobPostingRow>(`job-slug:${key}`);
+	if (edge) {
+		rememberJobSlug(key, edge);
+		return edge;
+	}
+
 	const rows = await query<JobPostingRow>(
 		`SELECT * FROM "JobPostings" WHERE ${ident('slug')} = $1`,
 		[key]
 	);
-	return rows[0] ?? null;
+	const row = rows[0] ?? null;
+	// Misses stay uncached so a listing that appears moments later is visible immediately.
+	if (row) {
+		rememberJobSlug(key, row);
+		edgeCacheSet(`job-slug:${key}`, row);
+	}
+	return row;
+}
+
+function rememberJobSlug(key: string, row: JobPostingRow): void {
+	jobSlugCache.delete(key);
+	jobSlugCache.set(key, { value: row, expiresAt: Date.now() + LIST_JOBS_TTL_MS });
+	while (jobSlugCache.size > LIST_JOBS_CACHE_MAX) {
+		const oldest = jobSlugCache.keys().next().value;
+		if (oldest === undefined) break;
+		jobSlugCache.delete(oldest);
+	}
 }
 
 export async function getJobById(rowId: number): Promise<JobPostingRow | null> {
@@ -873,21 +914,23 @@ export async function getClosingOnDates(): Promise<string[]> {
 	const endOfWindow = new Date(startOfToday);
 	endOfWindow.setUTCDate(endOfWindow.getUTCDate() + 45);
 
-	const rows = await query<{ last_date_to_apply: Date }>(
-		`SELECT ${ident('last_date_to_apply')}
-		 FROM "JobPostings"
-		 WHERE ${ident('is_active')} = 1
-		   AND ${ident('last_date_to_apply')} IS NOT NULL
-		   AND ${ident('last_date_to_apply')} >= $1::date
-		   AND ${ident('last_date_to_apply')} <= $2::date
-		 GROUP BY ${ident('last_date_to_apply')}
-		 ORDER BY ${ident('last_date_to_apply')} ASC`,
-		[startOfToday, endOfWindow]
-	);
+	const data = await withEdgeCache('closing-on-dates', async () => {
+		const rows = await query<{ last_date_to_apply: Date }>(
+			`SELECT ${ident('last_date_to_apply')}
+			 FROM "JobPostings"
+			 WHERE ${ident('is_active')} = 1
+			   AND ${ident('last_date_to_apply')} IS NOT NULL
+			   AND ${ident('last_date_to_apply')} >= $1::date
+			   AND ${ident('last_date_to_apply')} <= $2::date
+			 GROUP BY ${ident('last_date_to_apply')}
+			 ORDER BY ${ident('last_date_to_apply')} ASC`,
+			[startOfToday, endOfWindow]
+		);
 
-	const data = rows
-		.map((row) => toDateKey(row.last_date_to_apply))
-		.filter((key): key is string => key != null);
+		return rows
+			.map((row) => toDateKey(row.last_date_to_apply))
+			.filter((key): key is string => key != null);
+	});
 
 	closingOnDatesCache = { data, expiresAt: now + FILTER_OPTIONS_TTL_MS };
 	return data;
@@ -903,18 +946,20 @@ export async function getPostedOnDates(): Promise<string[]> {
 		return postedOnDatesCache.data;
 	}
 
-	const rows = await query<{ ad_date: Date }>(
-		`SELECT ${ident('ad_date')}
-		 FROM "JobPostings"
-		 WHERE ${ident('is_active')} = 1 AND ${ident('ad_date')} IS NOT NULL
-		 GROUP BY ${ident('ad_date')}
-		 ORDER BY ${ident('ad_date')} DESC
-		 LIMIT 14`
-	);
+	const data = await withEdgeCache('posted-on-dates', async () => {
+		const rows = await query<{ ad_date: Date }>(
+			`SELECT ${ident('ad_date')}
+			 FROM "JobPostings"
+			 WHERE ${ident('is_active')} = 1 AND ${ident('ad_date')} IS NOT NULL
+			 GROUP BY ${ident('ad_date')}
+			 ORDER BY ${ident('ad_date')} DESC
+			 LIMIT 14`
+		);
 
-	const data = rows
-		.map((row) => toDateKey(row.ad_date))
-		.filter((key): key is string => key != null);
+		return rows
+			.map((row) => toDateKey(row.ad_date))
+			.filter((key): key is string => key != null);
+	});
 
 	postedOnDatesCache = { data, expiresAt: now + FILTER_OPTIONS_TTL_MS };
 	return data;
@@ -1141,6 +1186,42 @@ export async function getBrowseByCategoryData(): Promise<BrowseByCategoryData> {
 	return data;
 }
 
+function shiftSqlPlaceholders(sql: string, offset: number): string {
+	if (!offset) return sql;
+	return sql.replace(/\$(\d+)/g, (_, n: string) => `$${Number(n) + offset}`);
+}
+
+/** Same portal predicate as `buildJobWhereSql`, bound on `match`. */
+function portalCountClause(label: string, match: SqlBuilder): string {
+	const portal = JOB_PORTAL_BY_LABEL.get(label);
+	if (portal?.postedByMatch) {
+		return `${ident('posted_by')} = ${match.param(portal.postedByMatch)}`;
+	}
+	return ilikeContains(ident('url_web_title'), portal?.urlWebTitleMatch ?? label, match);
+}
+
+/** One scan for every portal count. Matches `countJobs(browseBaseFilters({ portal }))`. */
+async function queryPortalJobCounts(): Promise<PortalJobCount[]> {
+	if (PORTAL_OPTIONS.length === 0) return [];
+
+	const base = buildJobWhereSql(browseBaseFilters());
+	const match = new SqlBuilder();
+	const selectList = PORTAL_OPTIONS.map(
+		(label, index) => `COUNT(*) FILTER (WHERE ${portalCountClause(label, match)})::int AS c${index}`
+	).join(', ');
+	const rows = await query<Record<string, number | string>>(
+		`SELECT ${shiftSqlPlaceholders(selectList, base.params.length)}
+		 FROM "JobPostings"
+		 ${base.whereSql}`,
+		[...base.params, ...match.params]
+	);
+	const row = rows[0] ?? {};
+	return PORTAL_OPTIONS.map((label, index) => ({
+		label,
+		count: Number(row[`c${index}`] ?? 0)
+	}));
+}
+
 /** Active job counts per official portal label (matches Job Portal filter options). Cached briefly. */
 export async function getPortalJobCounts(): Promise<PortalJobCount[]> {
 	const now = Date.now();
@@ -1148,22 +1229,7 @@ export async function getPortalJobCounts(): Promise<PortalJobCount[]> {
 		return portalCountsCache.data;
 	}
 
-	const data: PortalJobCount[] = new Array(PORTAL_OPTIONS.length);
-	const concurrency = 2;
-	let next = 0;
-	await Promise.all(
-		Array.from({ length: Math.min(concurrency, PORTAL_OPTIONS.length) }, async () => {
-			while (next < PORTAL_OPTIONS.length) {
-				const i = next++;
-				const label = PORTAL_OPTIONS[i]!;
-				data[i] = {
-					label,
-					count: await countJobsMatching({ portal: label })
-				};
-			}
-		})
-	);
-
+	const data = await withEdgeCache('portal-job-counts', () => queryPortalJobCounts());
 	portalCountsCache = { data, expiresAt: now + BROWSE_COUNTS_TTL_MS };
 	return data;
 }

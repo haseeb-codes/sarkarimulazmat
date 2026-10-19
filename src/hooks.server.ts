@@ -3,6 +3,7 @@ import { isHttpError, isRedirect, redirect } from '@sveltejs/kit';
 import { sequence } from '@sveltejs/kit/hooks';
 import { env } from '$env/dynamic/private';
 import { handle as authHandle } from './auth';
+import { bindEdgeCache } from '$lib/server/edge-cache';
 import { bindDatabaseUrl, deferDb, resolveDatabaseUrl, withDb } from '$lib/server/db';
 import { insertPageView, linkVisitorToUserRaw, upsertVisitor } from '$lib/server/analytics-raw';
 import { parseClientDevice, shouldSkipVisitorTracking } from '$lib/server/request-context';
@@ -13,7 +14,10 @@ import {
 } from '$lib/server/admin-auth';
 
 const VISITOR_COOKIE = 'visitor_id';
+/** Skip visitor/page-view writes for this long after the last one. */
+const ANALYTICS_SEEN_COOKIE = 'visitor_seen';
 const ONE_YEAR_S = 60 * 60 * 24 * 365;
+const ANALYTICS_SEEN_S = 30 * 60;
 
 function runtimeConnectionString(platformEnv?: App.Platform['env']): string | undefined {
 	// Prefer DATABASE_URL from Pages Variables/Secrets so dashboard updates take
@@ -74,7 +78,9 @@ const configHandle: Handle = async ({ event, resolve }) => {
  */
 const dbHandle: Handle = async ({ event, resolve }) => {
 	const connectionString = runtimeConnectionString(event.platform?.env);
-	return withDb(() => resolve(event), connectionString, platformWaitUntil(event));
+	return bindEdgeCache(event.platform?.caches ?? null, async () =>
+		withDb(async () => resolve(event), connectionString, platformWaitUntil(event))
+	);
 };
 
 function getClientIp(event: Parameters<Handle>[0]['event']): string | undefined {
@@ -132,6 +138,7 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 	}
 
 	let visitorId = event.cookies.get(VISITOR_COOKIE);
+	const hadVisitor = Boolean(visitorId);
 
 	if (!visitorId) {
 		visitorId = crypto.randomUUID();
@@ -145,6 +152,20 @@ const visitorHandle: Handle = async ({ event, resolve }) => {
 	}
 
 	event.locals.visitorId = visitorId;
+
+	// One write per half hour. Repeat page views in that window must not open Neon.
+	// A brand-new visitor id still writes, so later search logs have a parent row.
+	if (hadVisitor && event.cookies.get(ANALYTICS_SEEN_COOKIE) === '1') {
+		return resolve(event);
+	}
+
+	event.cookies.set(ANALYTICS_SEEN_COOKIE, '1', {
+		path: '/',
+		httpOnly: true,
+		secure: event.url.protocol === 'https:',
+		sameSite: 'lax',
+		maxAge: ANALYTICS_SEEN_S
+	});
 
 	// Upsert so cookies from a previous DB (e.g. after migrating to Neon) still work.
 	// Keep visitor + page view in one task so the FK parent exists before the child row.

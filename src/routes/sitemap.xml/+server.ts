@@ -1,12 +1,35 @@
 import { query } from '$lib/server/db';
+import { withEdgeCache } from '$lib/server/edge-cache';
 import { adDetailHref } from '$lib/ads-utils';
 import { JOB_CATEGORY_PAGES, JOB_CATEGORY_SLUGS } from '$lib/job-category-pages';
 import { jobDetailHref } from '$lib/jobs-utils';
 import { ident } from '$lib/server/sql';
 import type { RequestHandler } from './$types';
 
+const SITEMAP_TTL_MS = 30 * 60 * 1000;
+let sitemapCache: { origin: string; body: string; expiresAt: number } | null = null;
+
+function xmlResponse(body: string): Response {
+	return new Response(body, {
+		headers: {
+			'Content-Type': 'application/xml',
+			'Cache-Control': 'public, max-age=3600'
+		}
+	});
+}
+
 export const GET: RequestHandler = async ({ url }) => {
-	const base = url.origin;
+	const now = Date.now();
+	if (sitemapCache && sitemapCache.origin === url.origin && sitemapCache.expiresAt > now) {
+		return xmlResponse(sitemapCache.body);
+	}
+
+	const body = await withEdgeCache(`sitemap:${url.origin}`, () => buildSitemap(url.origin));
+	sitemapCache = { origin: url.origin, body, expiresAt: now + SITEMAP_TTL_MS };
+	return xmlResponse(body);
+};
+
+async function buildSitemap(base: string): Promise<string> {
 	const startOfToday = new Date();
 	startOfToday.setUTCHours(0, 0, 0, 0);
 
@@ -68,7 +91,7 @@ export const GET: RequestHandler = async ({ url }) => {
 		}))
 	];
 
-	const body = `<?xml version="1.0" encoding="UTF-8"?>
+	return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${urls
 	.map(
@@ -79,11 +102,4 @@ ${urls
 	)
 	.join('\n')}
 </urlset>`;
-
-	return new Response(body, {
-		headers: {
-			'Content-Type': 'application/xml',
-			'Cache-Control': 'public, max-age=3600'
-		}
-	});
 };
