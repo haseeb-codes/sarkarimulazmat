@@ -550,9 +550,9 @@
 								</span>
 							{/if}
 							{#if donorFundedLabel}
-								<PortalTooltip label={donorFundedLabel} class="max-w-[12rem] shrink-0">
+								<PortalTooltip label={donorFundedLabel} class="max-w-full min-w-0">
 									<span
-										class="inline-flex h-5 max-w-full items-center truncate rounded-full bg-blue-100 px-2 text-xs font-semibold text-blue-800 dark:bg-blue-950/70 dark:text-blue-300"
+										class="inline-flex min-h-5 max-w-full items-center rounded-full bg-blue-100 px-2 py-0.5 text-xs font-semibold leading-4 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300"
 									>
 										{donorName}
 									</span>
@@ -643,9 +643,9 @@
 						</span>
 					{/if}
 					{#if donorFundedLabel}
-						<PortalTooltip label={donorFundedLabel} class="max-w-full shrink-0">
+						<PortalTooltip label={donorFundedLabel} class="max-w-full min-w-0">
 							<span
-								class="inline-flex h-5 max-w-full items-center truncate rounded-full bg-blue-100 px-2 text-xs font-semibold text-blue-800 dark:bg-blue-950/70 dark:text-blue-300 {isStatic
+								class="inline-flex min-h-5 max-w-full items-center rounded-full bg-blue-100 px-2 py-0.5 text-xs font-semibold leading-4 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300 {isStatic
 									? ''
 									: 'animate-[pulse_0.5s_cubic-bezier(0.4,0,0.6,1)_infinite]'}"
 							>
