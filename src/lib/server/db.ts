@@ -12,6 +12,19 @@ type DbStore = {
 	pool?: Pool;
 	/** When set, `query`/`execute` run on this client (inside `transaction`). */
 	client?: PoolClient;
+	/**
+	 * Queries scheduled on this request but not finished.
+	 * Includes ones still waiting for the single pooled connection.
+	 */
+	inflight: number;
+	/** Wakes `waitForDbIdle` when `inflight` drops to 0. */
+	onIdle?: () => void;
+	/**
+	 * Serializes pool checkouts. pg counts queue time toward
+	 * `connectionTimeoutMillis`, so parallel chart queries on a max-1 pool
+	 * time out before they ever run.
+	 */
+	tail?: Promise<void>;
 };
 
 const dbAls = new AsyncLocalStorage<DbStore>();
@@ -126,19 +139,57 @@ function getQueryable(): Queryable {
 	return getPool();
 }
 
+function finishInflight(store: DbStore): void {
+	store.inflight -= 1;
+	if (store.inflight === 0) {
+		const notify = store.onIdle;
+		store.onIdle = undefined;
+		notify?.();
+	}
+}
+
+/**
+ * Run `work` on this request's single connection, after any query already
+ * scheduled. Count it as in flight immediately so request teardown cannot
+ * close the pool while it is still queued.
+ */
+function schedule<T>(work: () => Promise<T>): Promise<T> {
+	const store = dbAls.getStore();
+	if (!store) return work();
+
+	store.inflight += 1;
+	// A transaction already holds the only client. Queueing here would wait
+	// on the transaction that is waiting for this query.
+	if (store.client) {
+		return work().finally(() => finishInflight(store));
+	}
+
+	const prev = store.tail ?? Promise.resolve();
+	const run = prev.catch(() => undefined).then(work);
+	store.tail = run.then(
+		() => undefined,
+		() => undefined
+	);
+	return run.finally(() => finishInflight(store));
+}
+
 /** Parameterized SELECT — returns rows. */
 export async function query<T extends QueryResultRow = QueryResultRow>(
 	text: string,
 	params: unknown[] = []
 ): Promise<T[]> {
-	const result = await getQueryable().query<T>(text, params);
-	return result.rows;
+	return schedule(async () => {
+		const result = await getQueryable().query<T>(text, params);
+		return result.rows;
+	});
 }
 
 /** Parameterized INSERT/UPDATE/DELETE — returns affected row count. */
 export async function execute(text: string, params: unknown[] = []): Promise<number> {
-	const result = await getQueryable().query(text, params);
-	return result.rowCount ?? 0;
+	return schedule(async () => {
+		const result = await getQueryable().query(text, params);
+		return result.rowCount ?? 0;
+	});
 }
 
 /**
@@ -146,11 +197,15 @@ export async function execute(text: string, params: unknown[] = []): Promise<num
  * same client. Does not nest — outer transaction wins if already inside one.
  */
 export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
-	const store = dbAls.getStore();
-	if (store?.client) {
-		return fn();
-	}
+	// Already inside a transaction: nested calls reuse the outer client.
+	if (dbAls.getStore()?.client) return fn();
+	// Hold the single connection for the whole transaction so streamed queries
+	// cannot check it out (or close the pool) mid-BEGIN.
+	return schedule(() => transactionBody(fn));
+}
 
+async function transactionBody<T>(fn: () => Promise<T>): Promise<T> {
+	const store = dbAls.getStore();
 	const pool = getPool();
 	const client = await pool.connect();
 	try {
@@ -171,7 +226,7 @@ export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
 			}
 
 			// Outside withDb (scripts): temporarily nest a store with this client.
-			return dbAls.run({ pending: [], client, pool }, async () => {
+			return dbAls.run({ pending: [], client, pool, inflight: 0 }, async () => {
 				try {
 					const result = await fn();
 					await client.query('COMMIT');
@@ -217,7 +272,30 @@ export function scheduleBackground(task: Promise<unknown>): void {
 	void tracked;
 }
 
+/**
+ * Streamed `load` promises keep querying after `resolve()` returns.
+ * `pool.end()` does not hand the connection to those waiters — they sit until
+ * `connectionTimeoutMillis` and the chart fails. Wait until scheduled work
+ * has actually finished before closing.
+ */
+async function waitForDbIdle(store: DbStore): Promise<void> {
+	for (;;) {
+		if (store.inflight === 0) {
+			// The next query in a sequential loop is scheduled as a microtask
+			// after this one finishes. Give it a turn before treating the pool as idle.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			if (store.inflight === 0) return;
+		}
+		await new Promise<void>((resolve) => {
+			store.onIdle = resolve;
+		});
+	}
+}
+
 async function flushAndClose(store: DbStore): Promise<void> {
+	// Charts (and other streamed reads) first, then analytics writes.
+	await waitForDbIdle(store);
+
 	const tasks = store.pending.splice(0, store.pending.length);
 
 	for (const thunk of tasks) {
@@ -227,6 +305,8 @@ async function flushAndClose(store: DbStore): Promise<void> {
 			console.error('deferred db task failed', err);
 		}
 	}
+
+	await waitForDbIdle(store);
 
 	store.client = undefined;
 	const pool = store.pool;
@@ -255,16 +335,21 @@ export async function withDb<T>(
 	const store: DbStore = {
 		pending: [],
 		waitUntil,
-		connectionString: resolveDatabaseUrl(connectionString)
+		connectionString: resolveDatabaseUrl(connectionString),
+		inflight: 0
 	};
 
 	return dbAls.run(store, async () => {
 		try {
 			return await fn();
 		} finally {
-			const cleanup = flushAndClose(store);
+			// Do not await: streamed chart queries must be able to finish while
+			// the response is already going out. `waitUntil` keeps the Worker
+			// alive; in local dev the process stays up on its own.
+			const cleanup = flushAndClose(store).catch((err) => {
+				console.error('db cleanup failed', err);
+			});
 			if (store.waitUntil) store.waitUntil(cleanup);
-			else await cleanup;
 		}
 	});
 }
