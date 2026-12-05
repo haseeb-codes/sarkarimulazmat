@@ -208,7 +208,53 @@ const linkVisitorHandle: Handle = async ({ event, resolve }) => {
 	return resolve(event);
 };
 
+const ALLOWED_API_CORS_ORIGIN_RE =
+	/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$|^https:\/\/(www\.)?sarkarimulazmat\.pk$/;
+
+function buildApiCorsHeaders(origin: string): Record<string, string> {
+	return {
+		'access-control-allow-origin': origin,
+		'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+		'access-control-allow-headers': 'Authorization, Content-Type, Accept',
+		'access-control-max-age': '86400',
+		vary: 'Origin'
+	};
+}
+
+/** Allow Flutter Web (and approved origins) to call `/api/v1/*` cross-origin. */
+const apiCorsHandle: Handle = async ({ event, resolve }) => {
+	if (!event.url.pathname.startsWith('/api/v1/')) {
+		return resolve(event);
+	}
+
+	const origin = event.request.headers.get('origin');
+	const allowed = Boolean(origin && ALLOWED_API_CORS_ORIGIN_RE.test(origin));
+
+	if (event.request.method === 'OPTIONS') {
+		return new Response(null, {
+			status: 204,
+			headers: allowed && origin ? buildApiCorsHeaders(origin) : undefined
+		});
+	}
+
+	const response = await resolve(event);
+	if (allowed && origin) {
+		const headers = new Headers(response.headers);
+		for (const [key, value] of Object.entries(buildApiCorsHeaders(origin))) {
+			headers.set(key, value);
+		}
+		return new Response(response.body, {
+			status: response.status,
+			statusText: response.statusText,
+			headers
+		});
+	}
+
+	return response;
+};
+
 const appHandle = sequence(
+	apiCorsHandle,
 	configHandle,
 	dbHandle,
 	authHandle,

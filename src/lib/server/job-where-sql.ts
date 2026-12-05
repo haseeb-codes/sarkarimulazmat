@@ -433,7 +433,7 @@ export function buildJobOrderBySql(sort: JobSort): string {
 	if (sort === 'salary') {
 		return `ORDER BY ${ident('salary_estimated')} DESC NULLS LAST, ${ident('row_id')} DESC`;
 	}
-	return `ORDER BY ${ident('ad_date')} DESC NULLS LAST, ${ident('file_creation_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
+	return `ORDER BY ${ident('ad_date')} DESC NULLS LAST, ${ident('education_years')} DESC NULLS LAST, ${ident('file_creation_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
 }
 
 /** Columns needed for list cards / infinite scroll. */

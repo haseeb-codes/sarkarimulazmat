@@ -216,3 +216,117 @@ export async function deleteSavedSearch(visitorId: string, id: string): Promise<
 	);
 	return count > 0;
 }
+
+export type MobileSavedSearchRow = SavedSearchRow & {
+	filters: Record<string, unknown>;
+};
+
+function rowToSavedSearch(row: SavedSearchDbRow): MobileSavedSearchRow {
+	const filters = (row.filters ?? {}) as Partial<JobFilters> & {
+		qualification_level?: number | null;
+		collar?: string | string[] | null;
+	};
+	const params = filtersToSearchParams({
+		degree_areas: filters.degree_areas ?? [],
+		education_level: filters.education_level,
+		qualification: selectedQualificationLevels({
+			qualification: filters.qualification,
+			qualification_from: filters.qualification_from ?? null,
+			qualification_to: filters.qualification_to ?? filters.qualification_level ?? null
+		}),
+		qualification_from: null,
+		qualification_to: null,
+		grade: filters.grade,
+		age: filters.age,
+		age_from: filters.age_from,
+		age_to: filters.age_to,
+		include_no_max_age: filters.include_no_max_age,
+		age_max: filters.age_max,
+		place_of_posting: filters.place_of_posting,
+		domicile: filters.domicile,
+		domicile_region: filters.domicile_region ?? [],
+		tag: filters.tag ?? [],
+		department: filters.department,
+		collar: selectedCollars({
+			collar: Array.isArray(filters.collar)
+				? filters.collar
+				: filters.collar
+					? [filters.collar]
+					: []
+		}),
+		province: filters.province,
+		has_salary: filters.has_salary,
+		permanent_only: filters.permanent_only,
+		women_only: filters.women_only,
+		transgender_applicable: filters.transgender_applicable,
+		disability_quota: filters.disability_quota,
+		minority_quota: filters.minority_quota,
+		min_salary: filters.min_salary,
+		salary_from: filters.salary_from,
+		salary_to: filters.salary_to,
+		keyword: filters.keyword,
+		q: filters.q,
+		show_expired: filters.show_expired,
+		sort: filters.sort
+	});
+	const qs = params.toString();
+	return {
+		id: row.id,
+		label: row.label ?? filtersToLabel(filters),
+		href: qs ? `/?${qs}` : '/',
+		created_at: row.created_at,
+		filters: (row.filters ?? {}) as Record<string, unknown>
+	};
+}
+
+export async function listSavedSearchesForUser(userId: string): Promise<MobileSavedSearchRow[]> {
+	const rows = await query<SavedSearchDbRow>(
+		`SELECT id, label, filters, created_at
+		 FROM saved_searches
+		 WHERE user_id = $1
+		 ORDER BY created_at DESC
+		 LIMIT $2`,
+		[userId, MAX_SAVED]
+	);
+	return rows.map(rowToSavedSearch);
+}
+
+export async function createSavedSearchForUser(
+	userId: string,
+	filters: JobFilters,
+	label?: string
+): Promise<{ ok: true; item: MobileSavedSearchRow } | { ok: false; reason: 'limit' | 'duplicate' }> {
+	const countRows = await query<{ count: number }>(
+		`SELECT COUNT(*)::int AS count FROM saved_searches WHERE user_id = $1`,
+		[userId]
+	);
+	if (Number(countRows[0]?.count ?? 0) >= MAX_SAVED) return { ok: false, reason: 'limit' };
+
+	const stored = filtersToStored(filters);
+	const existing = await query<{ id: string }>(
+		`SELECT id FROM saved_searches
+		 WHERE user_id = $1 AND filters = $2::jsonb
+		 LIMIT 1`,
+		[userId, JSON.stringify(stored)]
+	);
+	if (existing[0]) return { ok: false, reason: 'duplicate' };
+
+	const id = crypto.randomUUID();
+	const resolvedLabel = label?.trim() || filtersToLabel(filters);
+	const rows = await query<SavedSearchDbRow>(
+		`INSERT INTO saved_searches (id, user_id, label, filters, email_subscribed, created_at)
+		 VALUES ($1, $2, $3, $4::jsonb, false, NOW())
+		 RETURNING id, label, filters, created_at`,
+		[id, userId, resolvedLabel, JSON.stringify(stored)]
+	);
+
+	return { ok: true, item: rowToSavedSearch(rows[0]!) };
+}
+
+export async function deleteSavedSearchForUser(userId: string, id: string): Promise<boolean> {
+	const count = await execute(
+		`DELETE FROM saved_searches WHERE id = $1 AND user_id = $2`,
+		[id, userId]
+	);
+	return count > 0;
+}

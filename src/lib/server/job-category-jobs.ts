@@ -8,7 +8,7 @@ import {
 	type JobCategoryPageDef
 } from '$lib/job-category-pages';
 import { toListJobs, type ListJob } from '$lib/server/job-list-dto';
-import { LIST_JOB_SQL_COLUMNS } from '$lib/server/job-where-sql';
+import { buildJobOrderBySql, LIST_JOB_SQL_COLUMNS } from '$lib/server/job-where-sql';
 import {
 	ident,
 	ilikeContains,
@@ -270,7 +270,7 @@ function orderBySqlForCategory(category: JobCategoryFilter): string {
 	if (category.closing_soon_within_days != null) {
 		return `ORDER BY ${ident('last_date_to_apply')} ASC NULLS LAST, ${ident('ad_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
 	}
-	return `ORDER BY ${ident('ad_date')} DESC NULLS LAST, ${ident('file_creation_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
+	return buildJobOrderBySql('newest');
 }
 
 function filterJobsWithRowId<T extends { row_id: number | null }>(
