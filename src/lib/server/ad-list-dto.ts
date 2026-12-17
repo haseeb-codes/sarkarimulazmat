@@ -7,13 +7,13 @@ export type ListAd = {
 	posted_by: string | null;
 	last_date_to_apply: string | null;
 	file_creation_date: string | null;
+	cloudflare_file_path: string | null;
 };
 
 /** Ad detail page — includes scan URL and summary fields. */
 export type AdDetail = ListAd & {
 	ad_content: string | null;
 	ad_full_text_summary: string | null;
-	cloudflare_file_path: string | null;
 };
 
 type ListAdSource = {
@@ -24,12 +24,12 @@ type ListAdSource = {
 	posted_by: string | null;
 	last_date_to_apply: Date | string | null;
 	file_creation_date: Date | string | null;
+	cloudflare_file_path: string | null;
 };
 
 type AdDetailSource = ListAdSource & {
 	ad_content: string | null;
 	ad_full_text_summary: string | null;
-	cloudflare_file_path: string | null;
 };
 
 function toDateKey(value: Date | string | null | undefined): string | null {
@@ -49,7 +49,8 @@ export function toListAd(ad: ListAdSource): ListAd {
 		vacancies: ad.vacancies,
 		posted_by: ad.posted_by,
 		last_date_to_apply: toDateKey(ad.last_date_to_apply),
-		file_creation_date: toDateKey(ad.file_creation_date)
+		file_creation_date: toDateKey(ad.file_creation_date),
+		cloudflare_file_path: ad.cloudflare_file_path
 	};
 }
 
@@ -61,7 +62,6 @@ export function toAdDetail(ad: AdDetailSource): AdDetail {
 	return {
 		...toListAd(ad),
 		ad_content: ad.ad_content,
-		ad_full_text_summary: ad.ad_full_text_summary,
-		cloudflare_file_path: ad.cloudflare_file_path
+		ad_full_text_summary: ad.ad_full_text_summary
 	};
 }

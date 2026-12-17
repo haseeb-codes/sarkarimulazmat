@@ -77,6 +77,7 @@
 
 		<JobsBrowseShell
 			filters={data.filters}
+			personalizedSummary={data.personalizedSummary}
 			listing={data.listing}
 			resultCount={data.resultCount}
 			closingOnDates={data.closingOnDates}

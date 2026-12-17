@@ -1,7 +1,9 @@
 <script lang="ts">
 	import FiltersDrawer from '$lib/components/jobs/filters-drawer.svelte';
 	import JobList from '$lib/components/jobs/job-list.svelte';
+	import PersonalizedSummaryBanner from '$lib/components/jobs/personalized-summary-banner.svelte';
 	import { filtersToSearchParams, type FilterParams } from '$lib/jobs-utils';
+	import type { PersonalizedSummary } from '$lib/profile-options';
 
 	type ListingResult = {
 		jobs: any[];
@@ -28,6 +30,7 @@
 
 	let {
 		filters,
+		personalizedSummary = null,
 		listing: listingInput,
 		resultCount: resultCountInput,
 		closingOnDates = null,
@@ -35,6 +38,7 @@
 		loading = false
 	}: {
 		filters: FilterParams;
+		personalizedSummary?: PersonalizedSummary | null;
 		listing: ListingResult | Promise<ListingResult>;
 		resultCount?: number | Promise<number>;
 		/** Unique last-date-to-apply values for the Closing On filter (streamed). */
@@ -146,6 +150,9 @@
 	{closingOnDates}
 	{postedOnDates}
 >
+	{#if filters.personalized && personalizedSummary}
+		<PersonalizedSummaryBanner summary={personalizedSummary} />
+	{/if}
 	<JobList
 		jobs={(listing ?? EMPTY_LISTING).jobs}
 		total={resultCount ?? listing?.total ?? 0}

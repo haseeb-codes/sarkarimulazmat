@@ -18,13 +18,21 @@ import {
 } from '$lib/jobs-utils';
 import type { JobFilters } from '$lib/server/jobs';
 import {
+	buildSafeOrTsQuery,
 	ident,
 	ilikeContains,
 	ilikeEndsWith,
 	ilikeEquals,
 	ilikeStartsWith,
-	SqlBuilder
+	regexWordMatch,
+	SqlBuilder,
+	trgmWordSimilar
 } from '$lib/server/sql';
+import type { PersonalizedContext } from '$lib/server/personalized-jobs';
+import {
+	DEFAULT_SEARCH_CAPABILITIES,
+	type SearchCapabilities
+} from '$lib/server/search-capabilities';
 
 const PRIMARY_KEYWORD_FIELDS = [
 	'title',
@@ -185,8 +193,15 @@ function categoryTagSql(
 }
 
 /** Build WHERE clause + bound params mirroring Prisma `buildJobWhere`. */
-export function buildJobWhereSql(filters: JobFilters): { whereSql: string; params: unknown[] } {
+export function buildJobWhereSql(
+	filters: JobFilters,
+	caps: SearchCapabilities = DEFAULT_SEARCH_CAPABILITIES
+): { whereSql: string; params: unknown[] } {
 	const b = new SqlBuilder();
+
+	if (filters.personalized_context) {
+		applyPersonalizedContextWhere(filters.personalized_context, b, caps);
+	}
 
 	if (!filters.show_expired) {
 		b.and(`${ident('is_active')} = 1`);
@@ -298,6 +313,12 @@ export function buildJobWhereSql(filters: JobFilters): { whereSql: string; param
 			const region = getDomicileRegion(key);
 			if (!region) continue;
 			regionOr.push(`${ident(region.column)} = 1`);
+			if (region.key === 'sindh_urban' || region.key === 'sindh_rural') {
+				regionOr.push(`${ident('domicile_sindh')} = 1`);
+			} else if (region.key === 'sindh') {
+				regionOr.push(`${ident('domicile_sindh_urban')} = 1`);
+				regionOr.push(`${ident('domicile_sindh_rural')} = 1`);
+			}
 			if (region.key !== 'any') includeOpenToAll = true;
 		}
 		if (includeOpenToAll) regionOr.push(`${ident('domicile_any')} = 1`);
@@ -348,7 +369,17 @@ export function buildJobWhereSql(filters: JobFilters): { whereSql: string; param
 	}
 
 	if (filters.q) {
-		b.and(keywordFull(filters.q, b));
+		const fullMatch = keywordFull(filters.q, b);
+		if (caps.hasSearchTsv) {
+			b.and(
+				b.or([
+					fullMatch,
+					`${ident('search_tsv')} @@ websearch_to_tsquery('english', ${b.param(filters.q.trim())})`
+				])
+			);
+		} else {
+			b.and(fullMatch);
+		}
 	}
 
 	const salaryFrom = filters.salary_from ?? filters.min_salary;
@@ -413,6 +444,10 @@ export function buildJobWhereSql(filters: JobFilters): { whereSql: string; param
 		b.and(`${ident('minority_quota')} = TRUE`);
 	}
 
+	if (filters.personalized_context) {
+		applyPersonalizedContextWhere(filters.personalized_context, b, caps);
+	}
+
 	if (!filters.show_expired) {
 		const startOfToday = startOfTodayUtc();
 		b.and(
@@ -434,6 +469,340 @@ export function buildJobOrderBySql(sort: JobSort): string {
 		return `ORDER BY ${ident('salary_estimated')} DESC NULLS LAST, ${ident('row_id')} DESC`;
 	}
 	return `ORDER BY ${ident('ad_date')} DESC NULLS LAST, ${ident('education_years')} DESC NULLS LAST, ${ident('file_creation_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
+}
+
+const INTEREST_MATCH_COLUMNS = [
+	'title',
+	'department',
+	'degree_area',
+	'degrees',
+	'project_program_name'
+] as const;
+
+function buildPersonalizedGenderExclusion(gender: GenderKind, b: SqlBuilder): string {
+	const g = ident('gender');
+	if (gender === 'male') {
+		const maleEligible = genderMatchSql('male', b);
+		return b.andGroup([
+			`COALESCE(${ident('is_women_only_job')}, 0) <> 1`,
+			`COALESCE(${ident('is_transgender_only_job')}, 0) <> 1`,
+			b.or([
+				`${g} IS NULL`,
+				`BTRIM(${g}) = ''`,
+				maleEligible,
+				b.andGroup([
+					`NOT ${ilikeContains(g, 'female', b)}`,
+					`NOT ${ilikeEquals(g, 'f', b)}`,
+					`NOT ${ilikeStartsWith(g, 'f,', b)}`,
+					`NOT ${ilikeContains(g, ', f', b)}`,
+					`NOT ${ilikeContains(g, 'trans', b)}`
+				])
+			])
+		]);
+	}
+
+	if (gender === 'female') {
+		const femaleEligible = genderMatchSql('female', b);
+		return b.andGroup([
+			`COALESCE(${ident('is_transgender_only_job')}, 0) <> 1`,
+			b.or([
+				`${g} IS NULL`,
+				`BTRIM(${g}) = ''`,
+				`COALESCE(${ident('is_women_only_job')}, 0) = 1`,
+				`COALESCE(${ident('female_headcount')}, 0) > 0`,
+				femaleEligible,
+				b.andGroup([
+					`NOT ${genderMatchSql('male', b)}`,
+					`NOT ${ilikeContains(g, 'trans', b)}`
+				])
+			])
+		]);
+	}
+
+	return b.or([
+		`${g} IS NULL`,
+		`BTRIM(${g}) = ''`,
+		`COALESCE(${ident('is_transgender_only_job')}, 0) = 1`,
+		ilikeContains(g, 'trans', b)
+	]);
+}
+
+function buildOpenDegreeClause(ctx: PersonalizedContext, b: SqlBuilder): string | null {
+	if (ctx.qualificationLevel == null) return null;
+	const da = ident('degree_area');
+	const deg = ident('degrees');
+	const ql = ident('qualification_level');
+
+	const noDegreeArea = `(NULLIF(BTRIM(COALESCE(${da}, '')), '') IS NULL OR UPPER(BTRIM(${da})) IN ('NA', 'N/A', '-', 'ANY', 'GENERAL', 'ANY DISCIPLINE', 'ANY SUBJECT'))`;
+	const noDegrees = `(NULLIF(BTRIM(COALESCE(${deg}, '')), '') IS NULL OR UPPER(BTRIM(${deg})) IN ('NA', 'N/A', '-', 'ANY', 'GENERAL'))`;
+
+	const levelMatch = ctx.allowSixteenYearMasters
+		? `(${ql} = ${b.param(ctx.qualificationLevel)} OR (${ql} = 6 AND COALESCE(${ident('education_years')}, 16) <= 16))`
+		: `${ql} = ${b.param(ctx.qualificationLevel)}`;
+
+	return b.andGroup([noDegreeArea, noDegrees, levelMatch]);
+}
+
+/** Collect terms long enough (>= 5 chars) for typo-tolerant `pg_trgm` `<%` matching. */
+function trigramCandidateTerms(ctx: PersonalizedContext): string[] {
+	const seen = new Set<string>();
+	const terms: string[] = [];
+	for (const raw of [...ctx.degreeTerms, ...ctx.interestKeywords]) {
+		const cleaned = raw.trim();
+		if (cleaned.length < 5) continue;
+		const key = cleaned.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		terms.push(cleaned);
+		if (terms.length >= 8) break;
+	}
+	return terms;
+}
+
+function personalizedTsQuery(ctx: PersonalizedContext): string | null {
+	return buildSafeOrTsQuery([
+		...ctx.degreeTerms,
+		...ctx.interestKeywords,
+		...ctx.certificationTerms
+	]);
+}
+
+function applyPersonalizedContextWhere(
+	ctx: PersonalizedContext,
+	b: SqlBuilder,
+	caps: SearchCapabilities
+): void {
+	// 1. Age eligibility with government age relaxation awareness
+	if (ctx.age != null) {
+		const userAgePh = b.param(ctx.age);
+		const relaxPh = b.param(ctx.ageRelaxationYears);
+		const relaxationExpr = caps.hasAgeRelaxationYears
+			? `CASE WHEN ${ident('age_relaxation_years')} > 0 THEN GREATEST(${ident('age_relaxation_years')}, ${relaxPh}) ELSE 0 END`
+			: (() => {
+					const ar = ident('age_relaxation');
+					return `CASE
+			WHEN ${ar} IS NULL
+				OR BTRIM(${ar}) = ''
+				OR LOWER(BTRIM(${ar})) IN ('no', 'none', 'na', 'n/a', 'nil', '0', '-')
+				OR ${ar} ~* '\\mno\\s+(age\\s+)?relaxation\\M'
+			THEN 0
+			ELSE GREATEST(
+				LEAST(
+					COALESCE(((regexp_match(${ar}, '(\\d{1,2})\\s*(?:\\+|year|yr)', 'i'))[1])::int, 5),
+					15
+				),
+				${relaxPh}
+			)
+		END`;
+				})();
+
+		b.and(
+			b.or([
+				`(${ident('min_age')} IS NULL AND ${ident('max_age')} IS NULL)`,
+				b.andGroup([
+					`(${ident('min_age')} IS NULL OR ${ident('min_age')} <= ${userAgePh})`,
+					`(${ident('max_age')} IS NULL OR (${ident('max_age')} + ${relaxationExpr}) >= ${userAgePh})`
+				])
+			])
+		);
+	}
+
+	// 2. Qualification hierarchy (ceiling + soft floor for graduates)
+	if (ctx.qualificationLevel != null) {
+		const ql = ident('qualification_level');
+		const ceilingClause = ctx.allowSixteenYearMasters
+			? `(${ql} <= ${b.param(ctx.qualificationLevel)} OR (${ql} = 6 AND COALESCE(${ident('education_years')}, 16) <= 16))`
+			: `${ql} <= ${b.param(ctx.qualificationLevel)}`;
+
+		const bounds = [ceilingClause];
+		if (ctx.minQualificationLevel != null && ctx.minQualificationLevel > 0) {
+			bounds.push(`${ql} >= ${b.param(ctx.minQualificationLevel)}`);
+		}
+		b.and(b.or([`${ql} IS NULL`, b.andGroup(bounds)]));
+	}
+
+	// 3. Exclude blue-collar labor jobs for graduates unless user interests ask for them
+	if (ctx.excludeBlueCollar) {
+		b.and(`(${ident('collar')} IS NULL OR LOWER(BTRIM(${ident('collar')})) <> 'blue')`);
+	}
+
+	// 4. Gender eligibility (male, female, transgender)
+	if (ctx.gender) {
+		b.and(buildPersonalizedGenderExclusion(ctx.gender, b));
+	}
+
+	// 5. Hide retired army officer jobs from civilians
+	if (ctx.excludeArmyOfficerOnly) {
+		b.and(`COALESCE(${ident('is_army_officer_required')}, 0) <> 1`);
+	}
+
+	// 6. Experience ceiling
+	if (ctx.yearsOfExperience != null) {
+		b.and(`(${ident('experience')} IS NULL OR ${ident('experience')} <= ${b.param(ctx.yearsOfExperience)})`);
+	}
+
+	// 7. Background & interest match (OR across category flags, word-bounded degree terms,
+	//    interest keywords, certifications/licenses, FTS stemming, pg_trgm spelling variants,
+	//    and open-degree posts at user's level)
+	const bgParts: string[] = [];
+
+	for (const col of ctx.categoryColumns) {
+		if (CATEGORY_COLUMN_SET.has(col)) {
+			bgParts.push(`${ident(col)} = 1`);
+		}
+	}
+
+	for (const term of ctx.degreeTerms) {
+		bgParts.push(regexWordMatch(ident('degree_area'), term, b));
+		bgParts.push(regexWordMatch(ident('degrees'), term, b));
+	}
+
+	for (const kw of ctx.interestKeywords) {
+		for (const col of INTEREST_MATCH_COLUMNS) {
+			bgParts.push(regexWordMatch(ident(col), kw, b));
+		}
+	}
+
+	for (const cert of ctx.certificationTerms) {
+		bgParts.push(regexWordMatch(ident('certifications'), cert, b));
+		bgParts.push(regexWordMatch(ident('license_required'), cert, b));
+		bgParts.push(regexWordMatch(ident('degree_area'), cert, b));
+	}
+
+	if (caps.hasSearchTsv) {
+		const tsQuery = personalizedTsQuery(ctx);
+		if (tsQuery) {
+			bgParts.push(`${ident('search_tsv')} @@ to_tsquery('english', ${b.param(tsQuery)})`);
+		}
+	}
+
+	if (caps.hasPgTrgm) {
+		for (const term of trigramCandidateTerms(ctx)) {
+			bgParts.push(trgmWordSimilar(ident('degree_area'), term, b));
+			bgParts.push(trgmWordSimilar(ident('title'), term, b));
+		}
+	}
+
+	if (bgParts.length > 0) {
+		const openDegree = buildOpenDegreeClause(ctx, b);
+		if (openDegree) bgParts.push(openDegree);
+		b.and(b.or(bgParts));
+	}
+}
+
+/**
+ * Build a Postgres integer relevance score expression for personalized ORDER BY.
+ * Returns empty string + empty params if no scoring criteria exist.
+ */
+export function buildPersonalizedScoreSql(
+	ctx: PersonalizedContext,
+	caps: SearchCapabilities = DEFAULT_SEARCH_CAPABILITIES
+): {
+	scoreSql: string;
+	params: unknown[];
+} {
+	const b = new SqlBuilder();
+	const scoreTerms: string[] = [];
+
+	const validCols = ctx.categoryColumns.filter((col) => CATEGORY_COLUMN_SET.has(col));
+	if (validCols.length) {
+		const cond = b.or(validCols.map((col) => `${ident(col)} = 1`));
+		scoreTerms.push(`CASE WHEN ${cond} THEN 40 ELSE 0 END`);
+	}
+
+	if (ctx.degreeTerms.length) {
+		const cond = b.or(
+			ctx.degreeTerms.flatMap((term) => [
+				regexWordMatch(ident('degree_area'), term, b),
+				regexWordMatch(ident('degrees'), term, b)
+			])
+		);
+		scoreTerms.push(`CASE WHEN ${cond} THEN 35 ELSE 0 END`);
+	}
+
+	if (ctx.interestKeywords.length) {
+		const cond = b.or(
+			ctx.interestKeywords.flatMap((kw) =>
+				INTEREST_MATCH_COLUMNS.map((col) => regexWordMatch(ident(col), kw, b))
+			)
+		);
+		scoreTerms.push(`CASE WHEN ${cond} THEN 30 ELSE 0 END`);
+	}
+
+	if (caps.hasSearchTsv) {
+		const tsQuery = personalizedTsQuery(ctx);
+		if (tsQuery) {
+			const tsqPh = b.param(tsQuery);
+			scoreTerms.push(
+				`LEAST(ROUND(ts_rank_cd(${ident('search_tsv')}, to_tsquery('english', ${tsqPh}), 1) * 30)::int, 30)`
+			);
+		}
+	}
+
+	if (caps.hasPgTrgm) {
+		const trgmTerms = trigramCandidateTerms(ctx);
+		if (trgmTerms.length) {
+			const cond = b.or(
+				trgmTerms.flatMap((term) => [
+					trgmWordSimilar(ident('degree_area'), term, b),
+					trgmWordSimilar(ident('title'), term, b)
+				])
+			);
+			scoreTerms.push(`CASE WHEN ${cond} THEN 15 ELSE 0 END`);
+		}
+	}
+
+	if (ctx.qualificationLevel != null) {
+		const ql = ident('qualification_level');
+		const exactPh = b.param(ctx.qualificationLevel);
+		const prevLevel = Math.max(0, ctx.qualificationLevel - 1);
+		if (ctx.allowSixteenYearMasters) {
+			scoreTerms.push(
+				`CASE WHEN ${ql} = ${exactPh} THEN 20 WHEN ${ql} = 6 AND COALESCE(${ident('education_years')}, 16) <= 16 THEN 18 WHEN ${ql} = ${b.param(prevLevel)} THEN 8 ELSE 0 END`
+			);
+		} else {
+			scoreTerms.push(
+				`CASE WHEN ${ql} = ${exactPh} THEN 20 WHEN ${ql} = ${b.param(prevLevel)} THEN 8 ELSE 0 END`
+			);
+		}
+	}
+
+	if (ctx.certificationTerms.length) {
+		const cond = b.or(
+			ctx.certificationTerms.flatMap((cert) => [
+				regexWordMatch(ident('certifications'), cert, b),
+				regexWordMatch(ident('license_required'), cert, b)
+			])
+		);
+		scoreTerms.push(`CASE WHEN ${cond} THEN 15 ELSE 0 END`);
+	}
+
+	if (ctx.boostDisabilityQuota) {
+		scoreTerms.push(`CASE WHEN ${ident('disability_quota')} = TRUE THEN 15 ELSE 0 END`);
+	}
+
+	if (ctx.boostMinorityQuota) {
+		scoreTerms.push(`CASE WHEN ${ident('minority_quota')} = TRUE THEN 15 ELSE 0 END`);
+	}
+
+	if (ctx.boostArmyOfficer) {
+		scoreTerms.push(`CASE WHEN ${ident('is_army_officer_required')} = 1 THEN 15 ELSE 0 END`);
+	}
+
+	if (ctx.boostFemaleQuota) {
+		scoreTerms.push(
+			`CASE WHEN COALESCE(${ident('is_women_only_job')}, 0) = 1 OR COALESCE(${ident('female_headcount')}, 0) > 0 THEN 10 ELSE 0 END`
+		);
+	}
+
+	if (ctx.yearsOfExperience != null && ctx.yearsOfExperience >= 2) {
+		scoreTerms.push(
+			`CASE WHEN ${ident('experience')} IS NOT NULL AND ${ident('experience')} BETWEEN 1 AND ${b.param(ctx.yearsOfExperience)} THEN 10 ELSE 0 END`
+		);
+	}
+
+	if (!scoreTerms.length) return { scoreSql: '', params: [] };
+	return { scoreSql: `(${scoreTerms.join(' + ')})`, params: b.params };
 }
 
 /** Columns needed for list cards / infinite scroll. */

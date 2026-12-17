@@ -166,7 +166,8 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 
 	const filtersSnapshot = jobFiltersSnapshot({
 		...merged,
-		personalized: Boolean(filters.personalized)
+		personalized: Boolean(filters.personalized),
+		sort: filters.sort
 	});
 	const tracking = {
 		...jobQueryTrackingFromLocals(locals, repairedPathnameSearch(url)),
@@ -200,6 +201,7 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 			intro_content: category.intro_content
 		},
 		filters: filtersSnapshot,
+		personalizedSummary: filters.personalized_context?.summary ?? null,
 		filtered,
 		resultCount: listing.total,
 		listing,

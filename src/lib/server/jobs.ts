@@ -13,8 +13,15 @@ import { ident, ilikeContains, SqlBuilder } from '$lib/server/sql';
 import {
 	buildJobOrderBySql,
 	buildJobWhereSql,
+	buildPersonalizedScoreSql,
 	LIST_JOB_SQL_COLUMNS
 } from '$lib/server/job-where-sql';
+import type { PersonalizedContext } from '$lib/server/personalized-jobs';
+import {
+	DEFAULT_SEARCH_CAPABILITIES,
+	getSearchCapabilities,
+	type SearchCapabilities
+} from '$lib/server/search-capabilities';
 import {
 	countActiveMultiValueParts,
 	distinctActiveMultiValueParts,
@@ -86,6 +93,8 @@ export type JobFilters = FilterParams & {
 	exclude_female_only: boolean;
 	/** Personalized mode: fuzzy terms from profile degree title / specialization. */
 	personalized_degree_terms: string[];
+	/** Server-only personalized profile context for eligibility & SQL relevance scoring. */
+	personalized_context?: PersonalizedContext | null;
 	/** Only women-eligible jobs (`gender` contains “Female”). */
 	women_only: boolean;
 	/** Only transgender-applicable jobs (`gender` contains “Transgender”). */
@@ -528,8 +537,17 @@ function parseQualificationLevels(url: URL): number[] {
 export function parseJobFilters(url: URL): JobFilters {
 	const effectiveUrl = urlWithRepairedDegreeAreas(url);
 	const sortParam = firstParam(effectiveUrl, 'sort');
+	const personalized = effectiveUrl.searchParams.get('personalized') === '1';
 	const sort: JobSort =
-		sortParam === 'closing_soon' ? 'closing_soon' : sortParam === 'salary' ? 'salary' : 'newest';
+		sortParam === 'closing_soon'
+			? 'closing_soon'
+			: sortParam === 'salary'
+				? 'salary'
+				: sortParam === 'newest'
+					? 'newest'
+					: sortParam === 'relevance' || personalized
+						? 'relevance'
+						: 'newest';
 	const userAge = parseUserAge(effectiveUrl);
 
 	return {
@@ -564,9 +582,10 @@ export function parseJobFilters(url: URL): JobFilters {
 		q: firstParam(effectiveUrl, 'q'),
 		has_salary: effectiveUrl.searchParams.get('has_salary') === '1',
 		permanent_only: effectiveUrl.searchParams.get('permanent') === '1',
-		personalized: effectiveUrl.searchParams.get('personalized') === '1',
+		personalized,
 		exclude_female_only: false,
 		personalized_degree_terms: [],
+		personalized_context: null,
 		women_only: effectiveUrl.searchParams.get('women') === '1',
 		transgender_applicable: effectiveUrl.searchParams.get('transgender') === '1',
 		disability_quota: effectiveUrl.searchParams.get('disability') === '1',
@@ -639,9 +658,17 @@ async function countJobWhere(whereSql: string, params: unknown[]): Promise<numbe
 	return Number(rows[0]?.count ?? 0);
 }
 
+async function resolveCapabilitiesForFilters(filters: JobFilters): Promise<SearchCapabilities> {
+	if (!filters.personalized_context && !filters.q) {
+		return DEFAULT_SEARCH_CAPABILITIES;
+	}
+	return getSearchCapabilities();
+}
+
 /** Total matching jobs for the current filters — independent of pagination / row fetch. */
 export async function countJobs(filters: JobFilters): Promise<number> {
-	const { whereSql, params } = buildJobWhereSql(filters);
+	const caps = await resolveCapabilitiesForFilters(filters);
+	const { whereSql, params } = buildJobWhereSql(filters, caps);
 	return countJobWhere(whereSql, params);
 }
 
@@ -650,24 +677,25 @@ export async function listJobs(
 	tracking?: JobQueryTracking,
 	options?: ListJobsOptions
 ): Promise<ListJobsResult> {
-	const { whereSql, params } = buildJobWhereSql(filters);
+	const caps = await resolveCapabilitiesForFilters(filters);
+	const { whereSql, params } = buildJobWhereSql(filters, caps);
 	const whereKey = JSON.stringify({ whereSql, params });
 	const pageKey = `page=${filters.page}|pageSize=${filters.pageSize}|sort=${filters.sort}|${whereKey}`;
 	const knownTotal = normalizeKnownTotal(options?.knownTotal);
 
 	const shareable = !filters.personalized;
 	const [jobs, total] = await Promise.all([
-		cachedValue(listPageCache, pageKey, () =>
-			shareable
-				? withEdgeCache(`jobs-page:${pageKey}`, () => queryListPage(filters, whereSql, params))
-				: queryListPage(filters, whereSql, params)
-		),
+		shareable
+			? cachedValue(listPageCache, pageKey, () =>
+					withEdgeCache(`jobs-page:${pageKey}`, () => queryListPage(filters, whereSql, params, caps))
+				)
+			: queryListPage(filters, whereSql, params, caps),
 		knownTotal ??
-			cachedValue(listCountCache, whereKey, () =>
-				shareable
-					? withEdgeCache(`jobs-count:${whereKey}`, () => countJobWhere(whereSql, params))
-					: countJobWhere(whereSql, params)
-			)
+			(shareable
+				? cachedValue(listCountCache, whereKey, () =>
+						withEdgeCache(`jobs-count:${whereKey}`, () => countJobWhere(whereSql, params))
+					)
+				: countJobWhere(whereSql, params))
 	]);
 
 	const result: ListJobsResult = {
@@ -684,16 +712,31 @@ export async function listJobs(
 async function queryListPage(
 	filters: JobFilters,
 	whereSql: string,
-	whereParams: unknown[]
+	whereParams: unknown[],
+	caps: SearchCapabilities = DEFAULT_SEARCH_CAPABILITIES
 ): Promise<ListJob[]> {
 	// Always paginate in Postgres. Loading all keyword matches into the Worker for
 	// in-memory relevance ranking previously exceeded Cloudflare CPU/memory limits (1102).
 	const limit = filters.pageSize;
 	const offset = (filters.page - 1) * filters.pageSize;
-	const orderBy = buildJobOrderBySql(filters.sort);
-	const params = [...whereParams, limit, offset];
-	const limitPh = `$${whereParams.length + 1}`;
-	const offsetPh = `$${whereParams.length + 2}`;
+
+	let orderBy = buildJobOrderBySql(filters.sort);
+	let scoreParams: unknown[] = [];
+	if (filters.sort === 'relevance' && filters.personalized_context) {
+		const { scoreSql, params: sParams } = buildPersonalizedScoreSql(
+			filters.personalized_context,
+			caps
+		);
+		if (scoreSql) {
+			const shiftedScore = shiftSqlPlaceholders(scoreSql, whereParams.length);
+			orderBy = `ORDER BY ${shiftedScore} DESC, ${ident('ad_date')} DESC NULLS LAST, ${ident('file_creation_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
+			scoreParams = sParams;
+		}
+	}
+
+	const params = [...whereParams, ...scoreParams, limit, offset];
+	const limitPh = `$${whereParams.length + scoreParams.length + 1}`;
+	const offsetPh = `$${whereParams.length + scoreParams.length + 2}`;
 
 	const rawJobs = await query<Record<string, unknown>>(
 		`SELECT ${LIST_JOB_SQL_COLUMNS}

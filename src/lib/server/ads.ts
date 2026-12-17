@@ -19,7 +19,8 @@ const AD_LIST_COLUMNS = [
 	'vacancies',
 	'posted_by',
 	'last_date_to_apply',
-	'file_creation_date'
+	'file_creation_date',
+	'cloudflare_file_path'
 ]
 	.map(ident)
 	.join(', ');
@@ -32,12 +33,12 @@ type AdListRow = {
 	posted_by: string | null;
 	last_date_to_apply: Date | null;
 	file_creation_date: Date | null;
+	cloudflare_file_path: string | null;
 };
 
 type AdDetailRow = AdListRow & {
 	ad_content: string | null;
 	ad_full_text_summary: string | null;
-	cloudflare_file_path: string | null;
 	is_active: number | null;
 };
 
@@ -58,23 +59,29 @@ export function parseAdListParams(url: URL) {
 	};
 }
 
+const AD_SEARCH_COLUMNS = [
+	'ad_headline',
+	'posted_by',
+	'ad_code',
+	'ad_full_text_summary',
+	'ad_content',
+	'ad_slug'
+] as const;
+
 function buildAdWhereSql(params: ReturnType<typeof parseAdListParams>): {
 	whereSql: string;
 	sqlParams: unknown[];
 } {
 	const b = new SqlBuilder();
-	if (!params.show_expired) {
-		b.and(IS_ACTIVE_AD_SQL);
-	}
 	if (params.q) {
-		const q = params.q;
-		b.and(
-			b.or([
-				ilikeContains(ident('ad_headline'), q, b),
-				ilikeContains(ident('ad_code'), q, b),
-				ilikeContains(ident('ad_content'), q, b)
-			])
-		);
+		const tokens = params.q
+			.split(/\s+/)
+			.map((t) => t.trim())
+			.filter(Boolean)
+			.slice(0, 8);
+		for (const token of tokens) {
+			b.and(b.or(AD_SEARCH_COLUMNS.map((col) => ilikeContains(ident(col), token, b))));
+		}
 	}
 	return { whereSql: b.whereSql, sqlParams: b.params };
 }
@@ -126,7 +133,7 @@ export async function getAdBySlug(adSlug: string): Promise<AdDetail | null> {
 	const rows = await query<AdDetailRow>(
 		`SELECT ${AD_LIST_COLUMNS},
 			${ident('ad_content')}, ${ident('ad_full_text_summary')},
-			${ident('cloudflare_file_path')}, ${ident('is_active')}
+			${ident('is_active')}
 		 FROM "Ads"
 		 WHERE ${ident('ad_slug')} = $1`,
 		[key]

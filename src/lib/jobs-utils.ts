@@ -3,7 +3,7 @@
 import { getDomicileRegionLabel, selectedDomicileRegions } from '$lib/domicile-regions';
 import { getJobCategoryTagLabel, isJobCategoryShareSlug } from '$lib/job-category-pages';
 
-export type JobSort = 'newest' | 'closing_soon' | 'salary';
+export type JobSort = 'newest' | 'closing_soon' | 'salary' | 'relevance';
 
 /**
  * HTML named entity `&deg` (°) collides with query param `&degree_areas`.
@@ -490,7 +490,13 @@ export function filtersToSearchParams(filters: FilterParams): URLSearchParams {
 	if (filters.disability_quota) params.set('disability', '1');
 	if (filters.minority_quota) params.set('minority', '1');
 	if (filters.show_expired) params.set('show_expired', '1');
-	if (filters.sort && filters.sort !== 'newest') params.set('sort', filters.sort);
+	if (filters.sort) {
+		if (filters.personalized) {
+			if (filters.sort !== 'relevance') params.set('sort', filters.sort);
+		} else if (filters.sort !== 'newest') {
+			params.set('sort', filters.sort);
+		}
+	}
 	if (filters.page && filters.page > 1) params.set('page', String(filters.page));
 	if (filters.pageSize && filters.pageSize !== 20) {
 		params.set('pageSize', String(filters.pageSize));
@@ -753,7 +759,10 @@ export function activeFilterChips(filters: FilterParams): ActiveFilterChip[] {
 		chips.push({
 			id: 'personalized',
 			label: 'Personalized',
-			clear: { personalized: false }
+			clear: {
+				personalized: false,
+				sort: filters.sort === 'relevance' ? 'newest' : filters.sort
+			}
 		});
 	}
 
@@ -797,7 +806,8 @@ export function activeFilterChips(filters: FilterParams): ActiveFilterChip[] {
 		});
 	}
 
-	if (filters.sort && filters.sort !== 'newest') {
+	const defaultSort: JobSort = filters.personalized ? 'relevance' : 'newest';
+	if (filters.sort && filters.sort !== defaultSort) {
 		chips.push({
 			id: 'sort',
 			label:
@@ -805,8 +815,12 @@ export function activeFilterChips(filters: FilterParams): ActiveFilterChip[] {
 					? 'Closing soon'
 					: filters.sort === 'salary'
 						? 'Salary'
-						: filters.sort,
-			clear: { sort: 'newest' }
+						: filters.sort === 'newest'
+							? 'Newly Posted'
+							: filters.sort === 'relevance'
+								? 'Best Match'
+								: filters.sort,
+			clear: { sort: defaultSort }
 		});
 	}
 

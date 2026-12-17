@@ -23,9 +23,11 @@
 	import LayoutGridIcon from '@lucide/svelte/icons/layout-grid';
 	import ListIcon from '@lucide/svelte/icons/list';
 
-	type ResultsSortOption = 'closing_soon' | 'newest' | 'salary';
+	type ResultsSortOption = 'relevance' | 'closing_soon' | 'newest' | 'salary';
 	type CollarFilterOption = 'white' | 'grey' | 'blue';
 	type ToolbarDropdownOption = ResultsSortOption | CollarFilterOption;
+
+	const RELEVANCE_SORT_OPTION = { value: 'relevance', label: 'Best Match' } as const;
 
 	const RESULTS_SORT_OPTIONS = [
 		{ value: 'closing_soon', label: 'Closing soon' },
@@ -80,6 +82,7 @@
 	});
 
 	const resultsSort = $derived.by((): ResultsSortOption => {
+		if (filters.sort === 'relevance' && filters.personalized) return 'relevance';
 		if (filters.sort === 'closing_soon') return 'closing_soon';
 		if (filters.sort === 'salary') return 'salary';
 		return 'newest';
@@ -101,6 +104,7 @@
 				COLLAR_FILTER_OPTIONS.find((o) => o.value === activeCollar)?.label ?? 'Educated Jobs'
 			);
 		}
+		if (resultsSort === 'relevance') return RELEVANCE_SORT_OPTION.label;
 		if (resultsSort === 'salary') return SALARY_SORT_OPTION.label;
 		return RESULTS_SORT_OPTIONS.find((o) => o.value === resultsSort)?.label ?? 'Newly Posted';
 	});
@@ -337,6 +341,11 @@
 			</DropdownMenu.Trigger>
 			<DropdownMenu.Content align="end" class="min-w-52">
 				<DropdownMenu.RadioGroup value={dropdownValue} onValueChange={onDropdownChange}>
+					{#if filters.personalized}
+						<DropdownMenu.RadioItem value={RELEVANCE_SORT_OPTION.value}>
+							{RELEVANCE_SORT_OPTION.label}
+						</DropdownMenu.RadioItem>
+					{/if}
 					{#each RESULTS_SORT_OPTIONS as option (option.value)}
 						<DropdownMenu.RadioItem value={option.value}>
 							{option.label}

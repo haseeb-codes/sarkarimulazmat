@@ -18,7 +18,8 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	const filters = await applyPersonalizedFilters(urlFilters, session?.user?.id);
 	const snapshot = jobFiltersSnapshot({
 		...urlFilters,
-		personalized: Boolean(filters.personalized)
+		personalized: Boolean(filters.personalized),
+		sort: filters.sort
 	});
 	const filtered = filtersAreActive(filters);
 	const tracking = jobQueryTrackingFromLocals(locals, repairedPathnameSearch(url));
@@ -44,6 +45,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 
 	return {
 		filters: snapshot,
+		personalizedSummary: filters.personalized_context?.summary ?? null,
 		filtered,
 		resultCount: listing.total,
 		listing,

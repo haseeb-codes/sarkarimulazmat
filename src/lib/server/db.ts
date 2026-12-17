@@ -1,6 +1,19 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { Pool, type PoolClient, type QueryResultRow } from 'pg';
+import { Pool, types, type PoolClient, type QueryResultRow } from 'pg';
 import { env } from '$env/dynamic/private';
+
+/**
+ * Parse PostgreSQL `DATE` (OID 1082) as UTC midnight instead of local midnight.
+ * By default `pg` builds local-time `Date` instances, which shifts
+ * `.toISOString().slice(0, 10)` back by 1 day on UTC+ machines (e.g. PKT).
+ */
+types.setTypeParser(types.builtins.DATE, (val: string) => {
+	const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val);
+	if (match) {
+		return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+	}
+	return new Date(val);
+});
 
 type WaitUntil = (task: Promise<unknown>) => void;
 type DeferredTask = () => Promise<unknown>;

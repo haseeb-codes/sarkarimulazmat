@@ -225,9 +225,16 @@ model UserProfile {
   graduation_date       DateTime?         @map("graduation_date") @db.Date
   gender                String?
   whatsapp_number       String?           @map("whatsapp_number")
-  religion              String            @default("muslim")
-  has_disability        Boolean           @default(false) @map("has_disability")
-  email_subscribed      Boolean           @default(false) @map("email_subscribed")
+  religion                  String            @default("muslim")
+  has_disability            Boolean           @default(false) @map("has_disability")
+  domicile_region           String?           @map("domicile_region")
+  years_of_experience       Int               @default(0) @map("years_of_experience") @db.SmallInt
+  additional_degrees        String[]          @default([]) @map("additional_degrees")
+  certifications_licenses   String[]          @default([]) @map("certifications_licenses")
+  is_ex_serviceman          Boolean           @default(false) @map("is_ex_serviceman")
+  is_govt_servant           Boolean           @default(false) @map("is_govt_servant")
+  preferred_employment_type String?           @map("preferred_employment_type")
+  email_subscribed          Boolean           @default(false) @map("email_subscribed")
   consent_given_at      DateTime?         @map("consent_given_at")
   created_at            DateTime          @default(now()) @map("created_at")
   updated_at            DateTime          @updatedAt @map("updated_at")

@@ -154,6 +154,13 @@ export function toMobileProfileDto(profile: UserProfileRecord) {
 		whatsapp_number: profile.whatsapp_number,
 		religion: profile.religion,
 		has_disability: profile.has_disability,
+		domicile_region: profile.domicile_region,
+		years_of_experience: profile.years_of_experience,
+		additional_degrees: profile.additional_degrees,
+		certifications_licenses: profile.certifications_licenses,
+		is_ex_serviceman: profile.is_ex_serviceman,
+		is_govt_servant: profile.is_govt_servant,
+		preferred_employment_type: profile.preferred_employment_type,
 		email_subscribed: profile.email_subscribed,
 		consent_given_at: profile.consent_given_at ? profile.consent_given_at.toISOString() : null
 	};

@@ -11,9 +11,7 @@ CREATE INDEX IF NOT EXISTS job_postings_education_level_idx ON "JobPostings" (ed
 CREATE INDEX IF NOT EXISTS job_postings_min_age_idx ON "JobPostings" (min_age);
 CREATE INDEX IF NOT EXISTS job_postings_max_age_idx ON "JobPostings" (max_age);
 
--- Trigram indexes for contains filters (requires pg_trgm)
--- CREATE EXTENSION IF NOT EXISTS pg_trgm;
--- CREATE INDEX IF NOT EXISTS job_postings_degree_area_trgm ON "JobPostings" USING gin (degree_area gin_trgm_ops);
--- CREATE INDEX IF NOT EXISTS job_postings_degrees_trgm ON "JobPostings" USING gin (degrees gin_trgm_ops);
--- CREATE INDEX IF NOT EXISTS job_postings_place_trgm ON "JobPostings" USING gin (place_of_posting gin_trgm_ops);
--- CREATE INDEX IF NOT EXISTS job_postings_domicile_trgm ON "JobPostings" USING gin (domicile gin_trgm_ops);
+-- Trigram, full-text search (search_tsv), precomputed age_relaxation_years,
+-- and partial active-job indexes now live in:
+--   prisma/job-postings-search-migration.sql
+-- Apply that file for Personalized Jobs and search performance.

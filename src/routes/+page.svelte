@@ -17,6 +17,7 @@
 		USER_DOMICILE_NONE,
 		type StoredUserDomicile
 	} from '$lib/user-domicile';
+	import { normalizeProfileDomicile } from '$lib/profile-options';
 
 	let { data } = $props();
 
@@ -67,6 +68,7 @@
 	$effect(() => {
 		if (!browser || domicilePreferenceApplied) return;
 
+		const profileDomicile = normalizeProfileDomicile(page.data.profile?.domicile_region);
 		const stored = getUserDomicile();
 		const regions = selectedDomicileRegions(data.filters).filter((key) => key !== 'any');
 
@@ -78,13 +80,23 @@
 			return;
 		}
 
+		// Signed-in users with a saved profile domicile already get server-side domicile matching in Personalized mode.
+		if (profileDomicile) {
+			if (stored == null) setUserDomicile(profileDomicile);
+			domicilePreferenceApplied = true;
+			if (!data.filters.personalized) {
+				queueMicrotask(() => applyDomicileFilter(profileDomicile));
+			}
+			return;
+		}
+
 		if (stored == null) {
 			domicilePromptOpen = true;
 			return;
 		}
 
 		domicilePreferenceApplied = true;
-		if (stored !== USER_DOMICILE_NONE) {
+		if (stored !== USER_DOMICILE_NONE && stored !== 'any') {
 			const region = stored;
 			queueMicrotask(() => applyDomicileFilter(region));
 		}
@@ -135,6 +147,7 @@
 
 	<JobsBrowseShell
 		filters={data.filters}
+		personalizedSummary={data.personalizedSummary}
 		listing={data.listing}
 		resultCount={data.resultCount}
 		closingOnDates={data.closingOnDates}

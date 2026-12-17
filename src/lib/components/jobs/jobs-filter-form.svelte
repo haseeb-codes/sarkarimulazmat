@@ -333,7 +333,10 @@
 			return;
 		}
 		personalizedDraft = next;
-		navigate({ personalized: next });
+		navigate({
+			personalized: next,
+			sort: next ? 'relevance' : filters.sort === 'relevance' ? 'newest' : filters.sort
+		});
 	}
 
 	function handleGoogleSignIn() {
@@ -531,7 +534,7 @@
 					? 'text-emerald-700/80 dark:text-emerald-400/80'
 					: 'text-red-700/80 dark:text-red-400/80'}"
 			>
-				Match jobs to your age, education, degree, and gender from your profile.
+				Match jobs to your qualification, degree, experience, domicile, age (with relaxation), gender, quotas, and interests.
 			</p>
 		</div>
 		<button
