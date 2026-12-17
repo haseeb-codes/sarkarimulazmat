@@ -9,6 +9,8 @@
 		jobs: any[];
 		total: number;
 		totalPages: number;
+		fuzzyFallbackUsed?: boolean;
+		relaxedTotal?: number | null;
 		error: string | null;
 	};
 
@@ -16,6 +18,8 @@
 		jobs: [],
 		total: 0,
 		totalPages: 1,
+		fuzzyFallbackUsed: false,
+		relaxedTotal: null,
 		error: null
 	};
 
@@ -158,6 +162,8 @@
 		total={resultCount ?? listing?.total ?? 0}
 		totalPages={totalPages}
 		filters={filters as any}
+		fuzzyFallbackUsed={Boolean(listing?.fuzzyFallbackUsed)}
+		relaxedTotal={listing?.relaxedTotal ?? null}
 		error={listing?.error ?? null}
 		loading={showListingLoading}
 	/>

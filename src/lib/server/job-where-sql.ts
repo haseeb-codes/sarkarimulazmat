@@ -33,6 +33,7 @@ import {
 	DEFAULT_SEARCH_CAPABILITIES,
 	type SearchCapabilities
 } from '$lib/server/search-capabilities';
+import { expandSearchQuery } from '$lib/search-query';
 
 const PRIMARY_KEYWORD_FIELDS = [
 	'title',
@@ -47,9 +48,16 @@ const SEARCHABLE_TEXT_FIELDS = [
 	'posted_by',
 	'employment_type',
 	'grade',
+	'grade_derived',
 	'degrees',
 	'degree_area',
+	'education_level',
+	'certifications',
+	'license_required',
+	'place_of_posting',
+	'domicile',
 	'donor_name',
+	'url_web_title',
 	'application_postal_address'
 ] as const;
 
@@ -128,8 +136,44 @@ function keywordForFields(fields: readonly string[], q: string, b: SqlBuilder): 
 	return b.or([phraseMatch, sameField]);
 }
 
-function keywordFull(q: string, b: SqlBuilder): string {
-	return keywordForFields(SEARCHABLE_TEXT_FIELDS, q, b);
+function matchTermAcrossFields(fields: readonly string[], term: string, b: SqlBuilder): string {
+	const cleaned = term.trim();
+	if (!cleaned) return 'FALSE';
+	// Short acronyms (CS, IT, HR, LDC, MO, ASI) must match on word boundaries to avoid false positives.
+	if (cleaned.length <= 3 && /^[A-Za-z0-9]+$/.test(cleaned)) {
+		return b.or(fields.map((f) => regexWordMatch(ident(f), cleaned, b)));
+	}
+	return b.or(fields.map((f) => ilikeContains(ident(f), cleaned, b)));
+}
+
+function keywordFull(q: string, b: SqlBuilder, caps: SearchCapabilities): string {
+	const expanded = expandSearchQuery(q);
+	if (!expanded.raw) return 'FALSE';
+
+	const candidates: string[] = [];
+
+	// 1. Cross-field AND-of-ORs: every concept token (or one of its Pakistan govt synonyms)
+	//    must match in at least one searchable field (fixes multi-word cross-field queries like "lecturer lahore").
+	if (expanded.tokenGroups.length) {
+		const groupClauses = expanded.tokenGroups.map((group) =>
+			b.or(group.map((alt) => matchTermAcrossFields(SEARCHABLE_TEXT_FIELDS, alt, b)))
+		);
+		candidates.push(b.andGroup(groupClauses));
+	}
+
+	// 2. Full-text search with English stemming + synonym expansion via partial GIN index
+	if (caps.hasSearchTsv) {
+		if (expanded.tsQuery) {
+			candidates.push(
+				`${ident('search_tsv')} @@ to_tsquery('english', ${b.param(expanded.tsQuery)})`
+			);
+		}
+		candidates.push(
+			`${ident('search_tsv')} @@ websearch_to_tsquery('english', ${b.param(expanded.raw)})`
+		);
+	}
+
+	return candidates.length ? b.or(candidates) : keywordForFields(SEARCHABLE_TEXT_FIELDS, q, b);
 }
 
 function categoryTagSql(
@@ -369,17 +413,7 @@ export function buildJobWhereSql(
 	}
 
 	if (filters.q) {
-		const fullMatch = keywordFull(filters.q, b);
-		if (caps.hasSearchTsv) {
-			b.and(
-				b.or([
-					fullMatch,
-					`${ident('search_tsv')} @@ websearch_to_tsquery('english', ${b.param(filters.q.trim())})`
-				])
-			);
-		} else {
-			b.and(fullMatch);
-		}
+		b.and(keywordFull(filters.q, b, caps));
 	}
 
 	const salaryFrom = filters.salary_from ?? filters.min_salary;
@@ -803,6 +837,124 @@ export function buildPersonalizedScoreSql(
 
 	if (!scoreTerms.length) return { scoreSql: '', params: [] };
 	return { scoreSql: `(${scoreTerms.join(' + ')})`, params: b.params };
+}
+
+/**
+ * Build a Postgres integer relevance score for free-text `?q=...` searches.
+ * Used as a tie-breaker under `ad_date DESC` (keeping latest posted jobs on top)
+ * and as the primary key when `sort=relevance` ("Best Match") is explicitly selected.
+ */
+export function buildSearchScoreSql(
+	q: string,
+	caps: SearchCapabilities = DEFAULT_SEARCH_CAPABILITIES
+): { scoreSql: string; params: unknown[] } {
+	const expanded = expandSearchQuery(q);
+	if (!expanded.raw) return { scoreSql: '', params: [] };
+
+	const b = new SqlBuilder();
+	const scoreTerms: string[] = [];
+
+	// Exact / prefix / contains match on job title (strongest signal)
+	scoreTerms.push(`CASE WHEN ${ilikeStartsWith(ident('title'), expanded.raw, b)} THEN 50 ELSE 0 END`);
+	scoreTerms.push(`CASE WHEN ${ilikeContains(ident('title'), expanded.raw, b)} THEN 35 ELSE 0 END`);
+
+	// Degree area / degrees match
+	const degreeCond = b.or([
+		ilikeContains(ident('degree_area'), expanded.raw, b),
+		ilikeContains(ident('degrees'), expanded.raw, b)
+	]);
+	scoreTerms.push(`CASE WHEN ${degreeCond} THEN 25 ELSE 0 END`);
+
+	// Department match
+	scoreTerms.push(`CASE WHEN ${ilikeContains(ident('department'), expanded.raw, b)} THEN 15 ELSE 0 END`);
+
+	// Weighted full-text rank (Weight A: title/degree, B: dept/grade, C: domicile/place/donor)
+	if (caps.hasSearchTsv && expanded.tsQuery) {
+		const tsqPh = b.param(expanded.tsQuery);
+		scoreTerms.push(
+			`LEAST(ROUND(ts_rank_cd(${ident('search_tsv')}, to_tsquery('english', ${tsqPh}), 1) * 30)::int, 30)`
+		);
+	}
+
+	// Trigram similarity bonus on title
+	if (caps.hasPgTrgm && expanded.raw.length >= 3) {
+		const qPh = b.param(expanded.raw);
+		scoreTerms.push(
+			`LEAST(ROUND(word_similarity(${qPh}, COALESCE(${ident('title')}, '')) * 15)::int, 15)`
+		);
+	}
+
+	return { scoreSql: `(${scoreTerms.join(' + ')})`, params: b.params };
+}
+
+const FUZZY_TRGM_COLUMNS = [
+	'title',
+	'degree_area',
+	'degrees',
+	'department',
+	'place_of_posting'
+] as const;
+
+/**
+ * Build a typo-tolerant `pg_trgm` fallback WHERE clause preserving all non-`q` filters.
+ * Uses GIN-indexable `<%` word similarity across title, degree_area, degrees, department, and city.
+ */
+export function buildFuzzySearchWhereSql(
+	filters: JobFilters,
+	caps: SearchCapabilities
+): { whereSql: string; params: unknown[] } {
+	const rawQ = filters.q?.trim();
+	if (!rawQ || !caps.hasPgTrgm) {
+		return buildJobWhereSql(filters, caps);
+	}
+
+	const withoutQ: JobFilters = { ...filters, q: null };
+	const base = buildJobWhereSql(withoutQ, caps);
+	const extra = new SqlBuilder();
+
+	const expanded = expandSearchQuery(rawQ);
+	const candidateTerms = new Set<string>();
+	if (rawQ.length >= 4) candidateTerms.add(rawQ);
+	for (const tok of expanded.coreTokens) {
+		if (tok.length >= 4) candidateTerms.add(tok);
+	}
+
+	const trgmClauses: string[] = [];
+	for (const term of [...candidateTerms].slice(0, 4)) {
+		const termPh = extra.param(term);
+		// Fallback only runs when exact + FTS returned 0 rows; 0.42 threshold catches
+		// transpositions ("compuetr" -> "computer") as well as substitutions ("lecturar").
+		for (const col of FUZZY_TRGM_COLUMNS) {
+			trgmClauses.push(`word_similarity(${termPh}, COALESCE(${ident(col)}, '')) >= 0.42`);
+		}
+	}
+
+	if (!trgmClauses.length) return base;
+
+	const shiftedClause = extra
+		.or(trgmClauses)
+		.replace(/\$(\d+)/g, (_, n: string) => `$${Number(n) + base.params.length}`);
+
+	const whereSql = base.whereSql
+		? `${base.whereSql} AND (${shiftedClause})`
+		: `WHERE (${shiftedClause})`;
+
+	return { whereSql, params: [...base.params, ...extra.params] };
+}
+
+/** Trigram similarity score for ordering typo-fallback results within the same posting date. */
+export function buildFuzzySearchScoreSql(q: string): { scoreSql: string; params: unknown[] } {
+	const rawQ = q.trim();
+	if (!rawQ) return { scoreSql: '', params: [] };
+	const b = new SqlBuilder();
+	const qPh = b.param(rawQ);
+	const scoreSql = `GREATEST(
+		word_similarity(${qPh}, COALESCE(${ident('title')}, '')),
+		word_similarity(${qPh}, COALESCE(${ident('degree_area')}, '')),
+		word_similarity(${qPh}, COALESCE(${ident('department')}, '')),
+		word_similarity(${qPh}, COALESCE(${ident('place_of_posting')}, ''))
+	)`;
+	return { scoreSql, params: b.params };
 }
 
 /** Columns needed for list cards / infinite scroll. */

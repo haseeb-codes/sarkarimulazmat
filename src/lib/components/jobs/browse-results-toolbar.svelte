@@ -81,8 +81,10 @@
 		pageInput = String(currentPage);
 	});
 
+	const supportsRelevanceSort = $derived(Boolean(filters.personalized || filters.q?.trim()));
+
 	const resultsSort = $derived.by((): ResultsSortOption => {
-		if (filters.sort === 'relevance' && filters.personalized) return 'relevance';
+		if (filters.sort === 'relevance' && supportsRelevanceSort) return 'relevance';
 		if (filters.sort === 'closing_soon') return 'closing_soon';
 		if (filters.sort === 'salary') return 'salary';
 		return 'newest';
@@ -341,7 +343,7 @@
 			</DropdownMenu.Trigger>
 			<DropdownMenu.Content align="end" class="min-w-52">
 				<DropdownMenu.RadioGroup value={dropdownValue} onValueChange={onDropdownChange}>
-					{#if filters.personalized}
+					{#if supportsRelevanceSort}
 						<DropdownMenu.RadioItem value={RELEVANCE_SORT_OPTION.value}>
 							{RELEVANCE_SORT_OPTION.label}
 						</DropdownMenu.RadioItem>

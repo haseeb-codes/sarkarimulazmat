@@ -46,6 +46,7 @@
 		getAdThumbStatus,
 		subscribeAdThumbs,
 	} from "$lib/ad-thumb";
+	import { highlightTextSegments } from "$lib/search-highlight";
 
 	type JobCardJob = {
 		row_id: number;
@@ -173,6 +174,15 @@
 	const categoryTags = $derived(job.tags ?? []);
 	const donorName = $derived(job.donor_name?.trim() || null);
 	const donorFundedLabel = $derived(donorName ? `Funded by ${donorName}` : null);
+	const activeSearchQ = $derived(
+		isStatic ? null : (page.url.searchParams.get("q")?.trim() || null),
+	);
+	const titleSegments = $derived(
+		highlightTextSegments(job.title ?? "Untitled posting", activeSearchQ),
+	);
+	const departmentSegments = $derived(
+		highlightTextSegments(job.department, activeSearchQ),
+	);
 	const cardAccentClass = $derived(
 		fresh
 			? "job-card-fresh ring-2 ring-primary/70"
@@ -298,7 +308,15 @@
 			<PortalTooltip label="Department" class="shrink-0">
 				<BuildingIcon class="size-3.5" aria-hidden="true" />
 			</PortalTooltip>
-			<span class={nameClass} title={job.department}>{job.department}</span>
+			<span class={nameClass} title={job.department}>
+				{#each departmentSegments as seg, i (i)}
+					{#if seg.match}
+						<mark class="rounded-xs bg-amber-200/75 px-0.5 text-inherit dark:bg-amber-500/35">{seg.text}</mark>
+					{:else}
+						{seg.text}
+					{/if}
+				{/each}
+			</span>
 		</a>
 	{/if}
 {/snippet}
@@ -569,7 +587,13 @@
 							<span
 								class="text-base font-semibold leading-snug tracking-tight text-foreground group-hover:text-primary"
 							>
-								{job.title ?? "Untitled posting"}
+								{#each titleSegments as seg, i (i)}
+									{#if seg.match}
+										<mark class="rounded-xs bg-amber-200/75 px-0.5 text-inherit dark:bg-amber-500/35">{seg.text}</mark>
+									{:else}
+										{seg.text}
+									{/if}
+								{/each}
 							</span>
 						</a>
 						{#if job.grade}
@@ -663,7 +687,13 @@
 						{href}
 						class="min-w-0 outline-none hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
 					>
-						{job.title ?? "Untitled posting"}
+						{#each titleSegments as seg, i (i)}
+							{#if seg.match}
+								<mark class="rounded-xs bg-amber-200/75 px-0.5 text-inherit dark:bg-amber-500/35">{seg.text}</mark>
+							{:else}
+								{seg.text}
+							{/if}
+						{/each}
 					</a>
 					{#if job.grade}
 						<Badge

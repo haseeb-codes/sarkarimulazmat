@@ -179,6 +179,8 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 			jobs: result.jobs,
 			total: result.total,
 			totalPages: result.totalPages,
+			fuzzyFallbackUsed: Boolean(result.fuzzyFallbackUsed),
+			relaxedTotal: result.relaxedTotal ?? null,
 			error: null as string | null
 		}))
 		.catch((err) => {
@@ -187,6 +189,8 @@ export const load: PageServerLoad = async ({ params, url, locals }) => {
 				jobs: [],
 				total: 0,
 				totalPages: 1,
+				fuzzyFallbackUsed: false,
+				relaxedTotal: null as number | null,
 				error: 'We could not load job listings right now. Please try again shortly.' as string | null
 			};
 		});

@@ -11,9 +11,12 @@ import { withEdgeCache, edgeCacheGet, edgeCacheSet } from '$lib/server/edge-cach
 import { query } from '$lib/server/db';
 import { ident, ilikeContains, SqlBuilder } from '$lib/server/sql';
 import {
+	buildFuzzySearchScoreSql,
+	buildFuzzySearchWhereSql,
 	buildJobOrderBySql,
 	buildJobWhereSql,
 	buildPersonalizedScoreSql,
+	buildSearchScoreSql,
 	LIST_JOB_SQL_COLUMNS
 } from '$lib/server/job-where-sql';
 import type { PersonalizedContext } from '$lib/server/personalized-jobs';
@@ -212,6 +215,10 @@ type ListJobsResult = {
 	page: number;
 	pageSize: number;
 	totalPages: number;
+	/** True when primary `?q` search had 0 exact/FTS hits and pg_trgm typo fallback returned results. */
+	fuzzyFallbackUsed?: boolean;
+	/** Non-zero when `?q` + active filters returned 0 results, showing how many match `?q` alone. */
+	relaxedTotal?: number | null;
 };
 
 export type ListJobsOptions = {
@@ -538,16 +545,17 @@ export function parseJobFilters(url: URL): JobFilters {
 	const effectiveUrl = urlWithRepairedDegreeAreas(url);
 	const sortParam = firstParam(effectiveUrl, 'sort');
 	const personalized = effectiveUrl.searchParams.get('personalized') === '1';
+	// Default sort is always 'newest' so the latest posted jobs stay at the top;
+	// relevance acts as a tie-breaker within each posting date, and 'relevance' ("Best Match")
+	// can be selected explicitly.
 	const sort: JobSort =
 		sortParam === 'closing_soon'
 			? 'closing_soon'
 			: sortParam === 'salary'
 				? 'salary'
-				: sortParam === 'newest'
-					? 'newest'
-					: sortParam === 'relevance' || personalized
-						? 'relevance'
-						: 'newest';
+				: sortParam === 'relevance'
+					? 'relevance'
+					: 'newest';
 	const userAge = parseUserAge(effectiveUrl);
 
 	return {
@@ -672,6 +680,42 @@ export async function countJobs(filters: JobFilters): Promise<number> {
 	return countJobWhere(whereSql, params);
 }
 
+/** True when filters other than `q`, `sort`, `page`, `pageSize`, `show_expired` are active. */
+function hasNonQueryNarrowingFilters(filters: JobFilters): boolean {
+	return Boolean(
+		filters.degree_areas.length ||
+			filters.education_level ||
+			filters.ad_date ||
+			filters.closing_on ||
+			filters.posted_by ||
+			filters.donor_name ||
+			filters.portal ||
+			filters.gender ||
+			isQualificationFilterActive(filters) ||
+			filters.grade ||
+			isAgeFilterActive(filters) ||
+			filters.place_of_posting ||
+			filters.domicile.length ||
+			filters.domicile_region.length ||
+			filters.tag.length ||
+			filters.department ||
+			isCollarFilterActive(filters) ||
+			filters.province != null ||
+			filters.program ||
+			filters.keyword ||
+			filters.has_salary ||
+			filters.permanent_only ||
+			filters.personalized ||
+			filters.women_only ||
+			filters.transgender_applicable ||
+			filters.disability_quota ||
+			filters.minority_quota ||
+			filters.min_salary != null ||
+			filters.salary_from != null ||
+			filters.salary_to != null
+	);
+}
+
 export async function listJobs(
 	filters: JobFilters,
 	tracking?: JobQueryTracking,
@@ -684,7 +728,7 @@ export async function listJobs(
 	const knownTotal = normalizeKnownTotal(options?.knownTotal);
 
 	const shareable = !filters.personalized;
-	const [jobs, total] = await Promise.all([
+	let [jobs, total] = await Promise.all([
 		shareable
 			? cachedValue(listPageCache, pageKey, () =>
 					withEdgeCache(`jobs-page:${pageKey}`, () => queryListPage(filters, whereSql, params, caps))
@@ -698,15 +742,74 @@ export async function listJobs(
 				: countJobWhere(whereSql, params))
 	]);
 
+	let fuzzyFallbackUsed = false;
+	let relaxedTotal: number | null = null;
+
+	// Automatic pg_trgm typo fallback when exact + FTS `?q` returns 0 rows (works on both page 1 and infinite scroll).
+	if (jobs.length === 0 && filters.q && filters.q.trim().length >= 4 && caps.hasPgTrgm) {
+		const fuzzy = buildFuzzySearchWhereSql(filters, caps);
+		const fuzzyCount = knownTotal ?? (await countJobWhere(fuzzy.whereSql, fuzzy.params));
+		if (fuzzyCount > 0) {
+			total = fuzzyCount;
+			jobs = await queryFuzzyListPage(filters, fuzzy.whereSql, fuzzy.params);
+			fuzzyFallbackUsed = true;
+		}
+	}
+
+	// Zero-result filter relaxation check: tell the user if `?q` matches without other filters.
+	if (total === 0 && filters.q && hasNonQueryNarrowingFilters(filters) && filters.page === 1) {
+		const relaxedFilters = browseBaseFilters({
+			q: filters.q,
+			show_expired: filters.show_expired
+		});
+		const relaxed = buildJobWhereSql(relaxedFilters, caps);
+		let count = await countJobWhere(relaxed.whereSql, relaxed.params);
+		if (count === 0 && filters.q.trim().length >= 4 && caps.hasPgTrgm) {
+			const relaxedFuzzy = buildFuzzySearchWhereSql(relaxedFilters, caps);
+			count = await countJobWhere(relaxedFuzzy.whereSql, relaxedFuzzy.params);
+		}
+		if (count > 0) relaxedTotal = count;
+	}
+
 	const result: ListJobsResult = {
 		jobs,
 		total,
 		page: filters.page,
 		pageSize: filters.pageSize,
-		totalPages: Math.max(1, Math.ceil(total / filters.pageSize))
+		totalPages: Math.max(1, Math.ceil(total / filters.pageSize)),
+		fuzzyFallbackUsed,
+		relaxedTotal
 	};
 	maybeLogJobSearch(filters, result, tracking);
 	return result;
+}
+
+function buildCombinedScoreSql(
+	filters: JobFilters,
+	caps: SearchCapabilities,
+	paramOffset: number
+): { scoreSql: string; params: unknown[] } {
+	const parts: string[] = [];
+	const params: unknown[] = [];
+
+	if (filters.personalized_context) {
+		const p = buildPersonalizedScoreSql(filters.personalized_context, caps);
+		if (p.scoreSql) {
+			parts.push(shiftSqlPlaceholders(p.scoreSql, paramOffset + params.length));
+			params.push(...p.params);
+		}
+	}
+
+	if (filters.q) {
+		const s = buildSearchScoreSql(filters.q, caps);
+		if (s.scoreSql) {
+			parts.push(shiftSqlPlaceholders(s.scoreSql, paramOffset + params.length));
+			params.push(...s.params);
+		}
+	}
+
+	if (!parts.length) return { scoreSql: '', params: [] };
+	return { scoreSql: parts.length === 1 ? parts[0]! : `(${parts.join(' + ')})`, params };
 }
 
 async function queryListPage(
@@ -722,14 +825,17 @@ async function queryListPage(
 
 	let orderBy = buildJobOrderBySql(filters.sort);
 	let scoreParams: unknown[] = [];
-	if (filters.sort === 'relevance' && filters.personalized_context) {
-		const { scoreSql, params: sParams } = buildPersonalizedScoreSql(
-			filters.personalized_context,
-			caps
-		);
+
+	const wantsScore = Boolean(filters.personalized_context || filters.q);
+	if (wantsScore && (filters.sort === 'newest' || filters.sort === 'relevance')) {
+		const { scoreSql, params: sParams } = buildCombinedScoreSql(filters, caps, whereParams.length);
 		if (scoreSql) {
-			const shiftedScore = shiftSqlPlaceholders(scoreSql, whereParams.length);
-			orderBy = `ORDER BY ${shiftedScore} DESC, ${ident('ad_date')} DESC NULLS LAST, ${ident('file_creation_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
+			if (filters.sort === 'relevance') {
+				orderBy = `ORDER BY ${scoreSql} DESC, ${ident('ad_date')} DESC NULLS LAST, ${ident('file_creation_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
+			} else {
+				// Keep the latest posted jobs strictly at the top; rank by relevance within the same date.
+				orderBy = `ORDER BY ${ident('ad_date')} DESC NULLS LAST, ${scoreSql} DESC, ${ident('file_creation_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
+			}
 			scoreParams = sParams;
 		}
 	}
@@ -737,6 +843,44 @@ async function queryListPage(
 	const params = [...whereParams, ...scoreParams, limit, offset];
 	const limitPh = `$${whereParams.length + scoreParams.length + 1}`;
 	const offsetPh = `$${whereParams.length + scoreParams.length + 2}`;
+
+	const rawJobs = await query<Record<string, unknown>>(
+		`SELECT ${LIST_JOB_SQL_COLUMNS}
+		 FROM "JobPostings"
+		 ${whereSql}
+		 ${orderBy}
+		 LIMIT ${limitPh} OFFSET ${offsetPh}`,
+		params
+	);
+
+	const jobs = rawJobs.filter(
+		(job): job is Record<string, unknown> & { row_id: number; slug: string } =>
+			job.row_id != null && typeof job.slug === 'string'
+	);
+	return toListJobs(jobs as unknown as Parameters<typeof toListJobs>[0]);
+}
+
+async function queryFuzzyListPage(
+	filters: JobFilters,
+	whereSql: string,
+	whereParams: unknown[]
+): Promise<ListJob[]> {
+	const limit = filters.pageSize;
+	const offset = (filters.page - 1) * filters.pageSize;
+	const { scoreSql, params: scoreParams } = buildFuzzySearchScoreSql(filters.q ?? '');
+	const shiftedScore = scoreSql ? shiftSqlPlaceholders(scoreSql, whereParams.length) : '';
+
+	let orderBy = buildJobOrderBySql(filters.sort);
+	if (shiftedScore && filters.sort === 'relevance') {
+		orderBy = `ORDER BY ${shiftedScore} DESC, ${ident('ad_date')} DESC NULLS LAST, ${ident('row_id')} DESC`;
+	} else if (shiftedScore && filters.sort === 'newest') {
+		// Keep latest posted jobs at the top, tie-breaking by trigram similarity.
+		orderBy = `ORDER BY ${ident('ad_date')} DESC NULLS LAST, ${shiftedScore} DESC, ${ident('row_id')} DESC`;
+	}
+
+	const params = [...whereParams, ...(shiftedScore ? scoreParams : []), limit, offset];
+	const limitPh = `$${whereParams.length + (shiftedScore ? scoreParams.length : 0) + 1}`;
+	const offsetPh = `$${whereParams.length + (shiftedScore ? scoreParams.length : 0) + 2}`;
 
 	const rawJobs = await query<Record<string, unknown>>(
 		`SELECT ${LIST_JOB_SQL_COLUMNS}

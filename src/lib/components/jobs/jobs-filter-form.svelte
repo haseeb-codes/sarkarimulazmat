@@ -335,7 +335,7 @@
 		personalizedDraft = next;
 		navigate({
 			personalized: next,
-			sort: next ? 'relevance' : filters.sort === 'relevance' ? 'newest' : filters.sort
+			sort: !next && !filters.q && filters.sort === 'relevance' ? 'newest' : filters.sort
 		});
 	}
 

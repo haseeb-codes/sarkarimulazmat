@@ -14,6 +14,7 @@
 		initBrowseViewModeForViewport
 	} from '$lib/browse-view-mode';
 	import {
+		filtersToHref,
 		filtersToSearchParams,
 		urlHasSearchParams,
 		type FilterParams,
@@ -71,6 +72,8 @@
 		total,
 		totalPages,
 		filters,
+		fuzzyFallbackUsed = false,
+		relaxedTotal = null,
 		error,
 		loading = false
 	}: {
@@ -78,6 +81,8 @@
 		total: number;
 		totalPages: number;
 		filters: Filters;
+		fuzzyFallbackUsed?: boolean;
+		relaxedTotal?: number | null;
 		error: string | null;
 		loading?: boolean;
 	} = $props();
@@ -144,6 +149,24 @@
 			keepFocus: true,
 			noScroll: true
 		});
+	}
+
+	function showRelaxedQueryResults() {
+		clearUserDomicile();
+		goto(
+			filtersToHref(
+				{
+					q: filters.q,
+					show_expired: filters.show_expired,
+					page: 1
+				},
+				page.url.pathname
+			),
+			{
+				keepFocus: true,
+				noScroll: true
+			}
+		);
 	}
 
 	function clearFreshHighlight() {
@@ -298,17 +321,45 @@
 		{:else if listItems.length === 0}
 			<div class="rounded-lg border border-dashed border-border px-6 py-12 text-center">
 				<p class="font-medium">No matching jobs</p>
-				<p class="mt-1 text-sm text-muted-foreground">
-					Try clearing some eligibility filters — a narrow combination of degree,
-					education, grade, and age often returns zero results.
-				</p>
-				{#if hasSearchParams}
-					<Button type="button" variant="destructive" class="mt-4" onclick={clearFilters}>
-						Clear all filters
-					</Button>
+				{#if filters.q && relaxedTotal != null && relaxedTotal > 0}
+					<p class="mt-1 text-sm text-muted-foreground">
+						No jobs matched <span class="font-medium text-foreground">“{filters.q}”</span> with your
+						current filters, but
+						<span class="font-semibold text-foreground">{relaxedTotal.toLocaleString()}</span>
+						job{relaxedTotal === 1 ? '' : 's'} match across all filters.
+					</p>
+					<div class="mt-4 flex flex-wrap items-center justify-center gap-2">
+						<Button type="button" onclick={showRelaxedQueryResults}>
+							Show all {relaxedTotal.toLocaleString()} match{relaxedTotal === 1 ? '' : 'es'}
+						</Button>
+						{#if hasSearchParams}
+							<Button type="button" variant="outline" onclick={clearFilters}>
+								Clear all filters
+							</Button>
+						{/if}
+					</div>
+				{:else}
+					<p class="mt-1 text-sm text-muted-foreground">
+						Try clearing some eligibility filters — a narrow combination of degree,
+						education, grade, and age often returns zero results.
+					</p>
+					{#if hasSearchParams}
+						<Button type="button" variant="destructive" class="mt-4" onclick={clearFilters}>
+							Clear all filters
+						</Button>
+					{/if}
 				{/if}
 			</div>
 		{:else}
+			{#if fuzzyFallbackUsed && filters.q}
+				<div
+					class="mb-2.5 rounded-lg border border-amber-500/35 bg-amber-50/70 px-3 py-2 text-xs text-amber-950 dark:border-amber-400/30 dark:bg-amber-950/30 dark:text-amber-100"
+					role="status"
+				>
+					No exact matches for <span class="font-semibold">“{filters.q}”</span> — showing closest
+					similar postings (latest first).
+				</div>
+			{/if}
 			{#each visibleGroups as group, i (group.page)}
 				{#if i > 0}
 					{@const jobsShownSoFar =

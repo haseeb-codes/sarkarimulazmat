@@ -664,7 +664,7 @@ export async function applyPersonalizedFilters(
 			exclude_female_only: false,
 			personalized_degree_terms: [],
 			personalized_context: null,
-			sort: filters.sort === 'relevance' ? 'newest' : filters.sort
+			sort: filters.sort === 'relevance' && !filters.q ? 'newest' : filters.sort
 		};
 	}
 

@@ -33,8 +33,8 @@ ALTER TABLE "JobPostings"
 
 -- 3. Weighted full-text search vector (built-in Postgres FTS with English stemming).
 --    Weight A: title, degree_area, degrees (strongest background signal)
---    Weight B: department, project_program_name, certifications, license_required
---    Weight C: education_level, domicile, place_of_posting, posted_by
+--    Weight B: department, project_program_name, certifications, license_required, grade_derived, grade
+--    Weight C: education_level, domicile, place_of_posting, posted_by, donor_name, url_web_title
 ALTER TABLE "JobPostings"
     ADD COLUMN IF NOT EXISTS search_tsv tsvector GENERATED ALWAYS AS (
         setweight(to_tsvector('english', coalesce(title, '')), 'A') ||
@@ -45,7 +45,9 @@ ALTER TABLE "JobPostings"
                 coalesce(department, '') || ' ' ||
                 coalesce(project_program_name, '') || ' ' ||
                 coalesce(certifications, '') || ' ' ||
-                coalesce(license_required, '')
+                coalesce(license_required, '') || ' ' ||
+                coalesce(grade_derived, '') || ' ' ||
+                coalesce(grade, '')
             ),
             'B'
         ) ||
@@ -55,7 +57,9 @@ ALTER TABLE "JobPostings"
                 coalesce(education_level, '') || ' ' ||
                 coalesce(domicile, '') || ' ' ||
                 coalesce(place_of_posting, '') || ' ' ||
-                coalesce(posted_by, '')
+                coalesce(posted_by, '') || ' ' ||
+                coalesce(donor_name, '') || ' ' ||
+                coalesce(url_web_title, '')
             ),
             'C'
         )

@@ -490,12 +490,8 @@ export function filtersToSearchParams(filters: FilterParams): URLSearchParams {
 	if (filters.disability_quota) params.set('disability', '1');
 	if (filters.minority_quota) params.set('minority', '1');
 	if (filters.show_expired) params.set('show_expired', '1');
-	if (filters.sort) {
-		if (filters.personalized) {
-			if (filters.sort !== 'relevance') params.set('sort', filters.sort);
-		} else if (filters.sort !== 'newest') {
-			params.set('sort', filters.sort);
-		}
+	if (filters.sort && filters.sort !== 'newest') {
+		params.set('sort', filters.sort);
 	}
 	if (filters.page && filters.page > 1) params.set('page', String(filters.page));
 	if (filters.pageSize && filters.pageSize !== 20) {
@@ -806,8 +802,7 @@ export function activeFilterChips(filters: FilterParams): ActiveFilterChip[] {
 		});
 	}
 
-	const defaultSort: JobSort = filters.personalized ? 'relevance' : 'newest';
-	if (filters.sort && filters.sort !== defaultSort) {
+	if (filters.sort && filters.sort !== 'newest') {
 		chips.push({
 			id: 'sort',
 			label:
@@ -815,12 +810,10 @@ export function activeFilterChips(filters: FilterParams): ActiveFilterChip[] {
 					? 'Closing soon'
 					: filters.sort === 'salary'
 						? 'Salary'
-						: filters.sort === 'newest'
-							? 'Newly Posted'
-							: filters.sort === 'relevance'
-								? 'Best Match'
-								: filters.sort,
-			clear: { sort: defaultSort }
+						: filters.sort === 'relevance'
+							? 'Best Match'
+							: filters.sort,
+			clear: { sort: 'newest' }
 		});
 	}
 
