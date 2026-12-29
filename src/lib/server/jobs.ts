@@ -1,5 +1,3 @@
-import { logSearch } from '$lib/server/search-log';
-import type { JobQueryTracking } from '$lib/server/request-context';
 import { getJobCategoryTags } from '$lib/job-category-pages';
 import { selectedDomicileRegions } from '$lib/domicile-regions';
 import { getTagCountsBySlugs } from '$lib/server/job-category-jobs';
@@ -647,17 +645,6 @@ export function filtersAreActive(filters: JobFilters): boolean {
 	);
 }
 
-function maybeLogJobSearch(
-	filters: JobFilters,
-	result: ListJobsResult,
-	tracking?: JobQueryTracking
-): void {
-	if (!tracking) return;
-	const shouldLog = tracking.log ?? filtersAreActive(filters);
-	if (!shouldLog) return;
-	logSearch(filters, result.total, tracking);
-}
-
 async function countJobWhere(whereSql: string, params: unknown[]): Promise<number> {
 	const rows = await query<{ count: number | string }>(
 		`SELECT COUNT(*)::int AS count FROM "JobPostings" ${whereSql}`,
@@ -718,7 +705,6 @@ function hasNonQueryNarrowingFilters(filters: JobFilters): boolean {
 
 export async function listJobs(
 	filters: JobFilters,
-	tracking?: JobQueryTracking,
 	options?: ListJobsOptions
 ): Promise<ListJobsResult> {
 	const caps = await resolveCapabilitiesForFilters(filters);
@@ -780,7 +766,6 @@ export async function listJobs(
 		fuzzyFallbackUsed,
 		relaxedTotal
 	};
-	maybeLogJobSearch(filters, result, tracking);
 	return result;
 }
 

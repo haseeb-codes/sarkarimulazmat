@@ -257,63 +257,6 @@ model UserJobInterest {
   @@map("user_job_interests")
 }
 
-/// Anonymous visitor identity (cookie-linked)
-model Visitor {
-  id          String        @id @default(uuid())
-  first_seen  DateTime      @default(now()) @map("first_seen_at")
-  last_seen   DateTime      @default(now()) @map("last_seen_at")
-  visit_count Int           @default(1)
-  user_id     String?       @map("user_id")
-  ip_address  String?       @map("ip_address")
-  page_views  PageView[]
-  saved       SavedSearch[]
-  search_logs SearchLog[]
-
-  @@index([ip_address])
-  @@map("visitors")
-}
-
-/// Filter usage log for aggregate analysis
-model SearchLog {
-  id              String   @id @default(cuid())
-  visitor_id      String?  @map("visitor_id")
-  user_id         String?  @map("user_id")
-  filters         Json
-  result_count    Int      @map("result_count")
-  created_at      DateTime @default(now()) @map("created_at")
-  ip_address      String?  @map("ip_address")
-  path            String?
-  user_agent      String?  @map("user_agent")
-  browser         String?
-  browser_version String?  @map("browser_version")
-  os              String?
-  device_type     String?  @map("device_type")
-  visitor         Visitor? @relation(fields: [visitor_id], references: [id])
-
-  @@index([created_at])
-  @@index([visitor_id])
-  @@index([ip_address])
-  @@map("search_logs")
-}
-
-/// Page view log — every link visited, tracked by IP
-model PageView {
-  id         String   @id @default(cuid())
-  visitor_id String?  @map("visitor_id")
-  ip_address String?  @map("ip_address")
-  path       String
-  query      String?
-  referrer   String?
-  created_at DateTime @default(now()) @map("created_at")
-  visitor    Visitor? @relation(fields: [visitor_id], references: [id])
-
-  @@index([created_at])
-  @@index([ip_address])
-  @@index([visitor_id])
-  @@index([path])
-  @@map("page_views")
-}
-
 /// Contact form submissions from /contact
 model Email {
   id         String   @id @default(cuid())
@@ -326,22 +269,6 @@ model Email {
   @@index([created_at])
   @@index([email])
   @@map("emails")
-}
-
-/// Saved filter sets for anonymous visitors and signed-in users
-model SavedSearch {
-  id               String   @id @default(cuid())
-  visitor_id       String?  @map("visitor_id")
-  user_id          String?  @map("user_id")
-  label            String?
-  filters          Json
-  email_subscribed Boolean  @default(false) @map("email_subscribed")
-  created_at       DateTime @default(now()) @map("created_at")
-  visitor          Visitor? @relation(fields: [visitor_id], references: [id])
-
-  @@index([visitor_id])
-  @@index([user_id])
-  @@map("saved_searches")
 }
 
 /// Newspaper job advertisements (grouped postings by `ad_code`).

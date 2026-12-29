@@ -20,14 +20,7 @@ declare module '@auth/sveltekit' {
 declare global {
 	namespace App {
 		interface Locals {
-			visitorId?: string;
 			clientIp?: string;
-			userId?: string;
-			userAgent?: string;
-			browser?: string;
-			browserVersion?: string;
-			os?: string;
-			deviceType?: string;
 			adminAuthenticated?: boolean;
 		}
 		interface PageData {

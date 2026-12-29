@@ -21,6 +21,8 @@ type DeferredTask = () => Promise<unknown>;
 type DbStore = {
 	pending: DeferredTask[];
 	waitUntil?: WaitUntil;
+	/** True on Cloudflare Workers (per-request max-1 pool); false on Node.js (shared pool). */
+	requestScopedPool: boolean;
 	connectionString?: string;
 	pool?: Pool;
 	/** When set, `query`/`execute` run on this client (inside `transaction`). */
@@ -33,9 +35,9 @@ type DbStore = {
 	/** Wakes `waitForDbIdle` when `inflight` drops to 0. */
 	onIdle?: () => void;
 	/**
-	 * Serializes pool checkouts. pg counts queue time toward
-	 * `connectionTimeoutMillis`, so parallel chart queries on a max-1 pool
-	 * time out before they ever run.
+	 * Serializes pool checkouts on Cloudflare Workers (`max: 1`). pg counts queue
+	 * time toward `connectionTimeoutMillis`, so parallel chart queries on a max-1
+	 * pool time out before they ever run.
 	 */
 	tail?: Promise<void>;
 };
@@ -43,9 +45,9 @@ type DbStore = {
 const dbAls = new AsyncLocalStorage<DbStore>();
 
 const globalForDb = globalThis as unknown as {
-	/** Local/dev only — never reuse across Cloudflare Worker requests. */
-	devPool?: Pool;
-	devPoolConnectionString?: string;
+	/** Persistent shared pool for Node.js production and local dev (never used on Workers). */
+	sharedPool?: Pool;
+	sharedPoolConnectionString?: string;
 	boundDatabaseUrl?: string;
 };
 
@@ -109,19 +111,33 @@ function requireConnectionString(store?: DbStore): string {
 	return connectionString;
 }
 
-function createPool(connectionString: string): Pool {
+function createPool(connectionString: string, max = 1): Pool {
 	return new Pool({
 		connectionString,
-		max: 1,
-		connectionTimeoutMillis: 60_000,
-		idleTimeoutMillis: 5_000,
+		max,
+		connectionTimeoutMillis: max > 1 ? 30_000 : 60_000,
+		idleTimeoutMillis: max > 1 ? 30_000 : 5_000,
 		allowExitOnIdle: true
 	});
 }
 
+function getSharedPool(connectionString: string): Pool {
+	if (globalForDb.sharedPool && globalForDb.sharedPoolConnectionString === connectionString) {
+		return globalForDb.sharedPool;
+	}
+
+	const pool = createPool(connectionString, 10);
+	pool.on('error', (err) => {
+		console.error('Idle Postgres pool error', err);
+	});
+	globalForDb.sharedPool = pool;
+	globalForDb.sharedPoolConnectionString = connectionString;
+	return pool;
+}
+
 /**
- * Request-scoped `pg` pool. Hyperdrive already pools at the network layer —
- * keep the Worker-side pool tiny. Do not reuse pools across Worker requests.
+ * Returns a request-scoped `max: 1` pool on Cloudflare Workers, or a shared
+ * persistent `max: 10` pool on Node.js servers / local dev.
  */
 export function getPool(): Pool {
 	const store = dbAls.getStore();
@@ -129,19 +145,12 @@ export function getPool(): Pool {
 
 	const connectionString = requireConnectionString(store);
 
-	if (store) {
-		store.pool = createPool(connectionString);
+	if (store?.requestScopedPool) {
+		store.pool = createPool(connectionString, 1);
 		return store.pool;
 	}
 
-	if (globalForDb.devPool && globalForDb.devPoolConnectionString === connectionString) {
-		return globalForDb.devPool;
-	}
-
-	const pool = createPool(connectionString);
-	globalForDb.devPool = pool;
-	globalForDb.devPoolConnectionString = connectionString;
-	return pool;
+	return getSharedPool(connectionString);
 }
 
 type Queryable = Pick<Pool, 'query'> | PoolClient;
@@ -171,9 +180,9 @@ function schedule<T>(work: () => Promise<T>): Promise<T> {
 	if (!store) return work();
 
 	store.inflight += 1;
-	// A transaction already holds the only client. Queueing here would wait
-	// on the transaction that is waiting for this query.
-	if (store.client) {
+	// On Node (shared multi-connection pool) or inside an active transaction,
+	// run immediately without serializing behind `store.tail`.
+	if (!store.requestScopedPool || store.client) {
 		return work().finally(() => finishInflight(store));
 	}
 
@@ -223,34 +232,19 @@ async function transactionBody<T>(fn: () => Promise<T>): Promise<T> {
 	const client = await pool.connect();
 	try {
 		await client.query('BEGIN');
-		const run = async () => {
-			if (store) {
-				store.client = client;
-				try {
-					const result = await fn();
-					await client.query('COMMIT');
-					return result;
-				} catch (err) {
-					await client.query('ROLLBACK');
-					throw err;
-				} finally {
-					store.client = undefined;
-				}
+		const txStore: DbStore = store
+			? { ...store, client }
+			: { pending: [], requestScopedPool: false, client, pool, inflight: 0 };
+		return await dbAls.run(txStore, async () => {
+			try {
+				const result = await fn();
+				await client.query('COMMIT');
+				return result;
+			} catch (err) {
+				await client.query('ROLLBACK');
+				throw err;
 			}
-
-			// Outside withDb (scripts): temporarily nest a store with this client.
-			return dbAls.run({ pending: [], client, pool, inflight: 0 }, async () => {
-				try {
-					const result = await fn();
-					await client.query('COMMIT');
-					return result;
-				} catch (err) {
-					await client.query('ROLLBACK');
-					throw err;
-				}
-			});
-		};
-		return await run();
+		});
 	} finally {
 		client.release();
 	}
@@ -348,6 +342,7 @@ export async function withDb<T>(
 	const store: DbStore = {
 		pending: [],
 		waitUntil,
+		requestScopedPool: Boolean(waitUntil),
 		connectionString: resolveDatabaseUrl(connectionString),
 		inflight: 0
 	};

@@ -4,20 +4,12 @@ import { sequence } from '@sveltejs/kit/hooks';
 import { env } from '$env/dynamic/private';
 import { handle as authHandle } from './auth';
 import { bindEdgeCache } from '$lib/server/edge-cache';
-import { bindDatabaseUrl, deferDb, resolveDatabaseUrl, withDb } from '$lib/server/db';
-import { insertPageView, linkVisitorToUserRaw, upsertVisitor } from '$lib/server/analytics-raw';
-import { parseClientDevice, shouldSkipVisitorTracking } from '$lib/server/request-context';
+import { bindDatabaseUrl, resolveDatabaseUrl, withDb } from '$lib/server/db';
 import {
 	isAdminLoginPath,
 	isAdminPath,
 	readAdminAuthenticated
 } from '$lib/server/admin-auth';
-
-const VISITOR_COOKIE = 'visitor_id';
-/** Skip visitor/page-view writes for this long after the last one. */
-const ANALYTICS_SEEN_COOKIE = 'visitor_seen';
-const ONE_YEAR_S = 60 * 60 * 24 * 365;
-const ANALYTICS_SEEN_S = 30 * 60;
 
 function runtimeConnectionString(platformEnv?: App.Platform['env']): string | undefined {
 	// Prefer DATABASE_URL from Pages Variables/Secrets so dashboard updates take
@@ -72,10 +64,7 @@ const configHandle: Handle = async ({ event, resolve }) => {
 	return resolve(event);
 };
 
-/**
- * Bind the runtime DB URL for the isolate, then resolve the request.
- * Visitor/search writes are queued and flushed via waitUntil after listings.
- */
+/** Bind the runtime DB URL for the isolate, then resolve the request. */
 const dbHandle: Handle = async ({ event, resolve }) => {
 	const connectionString = runtimeConnectionString(event.platform?.env);
 	return bindEdgeCache(event.platform?.caches ?? null, async () =>
@@ -117,94 +106,8 @@ const adminHandle: Handle = async ({ event, resolve }) => {
 	return resolve(event);
 };
 
-const visitorHandle: Handle = async ({ event, resolve }) => {
-	const ip = getClientIp(event);
-	event.locals.clientIp = ip;
-
-	const rawUa = event.request.headers.get('user-agent');
-	const device = parseClientDevice(rawUa);
-	event.locals.userAgent = device.userAgent;
-	event.locals.browser = device.browser;
-	event.locals.browserVersion = device.browserVersion;
-	event.locals.os = device.os;
-	event.locals.deviceType = device.deviceType;
-
-	const skipTracking = shouldSkipVisitorTracking(event.url.pathname, rawUa);
-
-	if (skipTracking) {
-		const existing = event.cookies.get(VISITOR_COOKIE);
-		if (existing) event.locals.visitorId = existing;
-		return resolve(event);
-	}
-
-	let visitorId = event.cookies.get(VISITOR_COOKIE);
-	const hadVisitor = Boolean(visitorId);
-
-	if (!visitorId) {
-		visitorId = crypto.randomUUID();
-		event.cookies.set(VISITOR_COOKIE, visitorId, {
-			path: '/',
-			httpOnly: true,
-			secure: event.url.protocol === 'https:',
-			sameSite: 'lax',
-			maxAge: ONE_YEAR_S
-		});
-	}
-
-	event.locals.visitorId = visitorId;
-
-	// One write per half hour. Repeat page views in that window must not open Neon.
-	// A brand-new visitor id still writes, so later search logs have a parent row.
-	if (hadVisitor && event.cookies.get(ANALYTICS_SEEN_COOKIE) === '1') {
-		return resolve(event);
-	}
-
-	event.cookies.set(ANALYTICS_SEEN_COOKIE, '1', {
-		path: '/',
-		httpOnly: true,
-		secure: event.url.protocol === 'https:',
-		sameSite: 'lax',
-		maxAge: ANALYTICS_SEEN_S
-	});
-
-	// Upsert so cookies from a previous DB (e.g. after migrating to Neon) still work.
-	// Keep visitor + page view in one task so the FK parent exists before the child row.
-	const path = event.url.pathname;
-	const query = event.url.search || null;
-	const referrer = event.request.headers.get('referer') || null;
-	deferDb(async () => {
-		await upsertVisitor(visitorId, ip);
-		await insertPageView({
-			visitorId,
-			ipAddress: ip,
-			path,
-			query,
-			referrer
-		});
-	});
-
-	return resolve(event);
-};
-
-/** Auth.js session cookie, including `__Secure-` prefix and chunked `.0`, `.1` parts. */
-const SESSION_COOKIE_RE = /(^|\.|-)authjs\.session-token(\.\d+)?$/;
-
-const linkVisitorHandle: Handle = async ({ event, resolve }) => {
-	// Anonymous visitors have no session to decode — skip Auth.js work on every request.
-	const hasSessionCookie = event.cookies
-		.getAll()
-		.some((cookie) => SESSION_COOKIE_RE.test(cookie.name));
-	if (!hasSessionCookie) return resolve(event);
-
-	const session = await event.locals.auth();
-	if (session?.user?.id) {
-		event.locals.userId = session.user.id;
-	}
-	if (session?.user?.id && event.locals.visitorId && !isAdminPath(event.url.pathname)) {
-		const visitorId = event.locals.visitorId;
-		const userId = session.user.id;
-		deferDb(() => linkVisitorToUserRaw(visitorId, userId));
-	}
+const clientIpHandle: Handle = async ({ event, resolve }) => {
+	event.locals.clientIp = getClientIp(event);
 	return resolve(event);
 };
 
@@ -259,8 +162,7 @@ const appHandle = sequence(
 	dbHandle,
 	authHandle,
 	adminHandle,
-	visitorHandle,
-	linkVisitorHandle
+	clientIpHandle
 );
 
 export const handle: Handle = async (input) => {

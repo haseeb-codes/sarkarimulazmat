@@ -28,7 +28,6 @@ const FALLBACK_TRENDING: string[] = [
 ];
 
 const SUGGEST_CACHE_TTL_MS = 5 * 60 * 1000;
-const TRENDING_CACHE_TTL_MS = 10 * 60 * 1000;
 const SUGGEST_CACHE_MAX = 64;
 
 const suggestCache = new Map<string, { items: SearchSuggestItem[]; expiresAt: number }>();
@@ -54,47 +53,11 @@ function cacheSet(key: string, items: SearchSuggestItem[], ttlMs: number): void 
 }
 
 async function loadTrendingSuggestions(): Promise<SearchSuggestItem[]> {
-	const cached = cacheGet('__trending__');
-	if (cached) return cached;
-
-	const items = await withEdgeCache('search-suggest:trending:v1', async () => {
-		const rows = await query<{ q: string; hits: number }>(
-			`SELECT MIN(BTRIM(filters->>'q')) AS q, COUNT(*)::int AS hits
-			 FROM search_logs
-			 WHERE created_at >= NOW() - INTERVAL '30 days'
-			   AND result_count > 0
-			   AND filters ? 'q'
-			   AND LENGTH(BTRIM(COALESCE(filters->>'q', ''))) BETWEEN 2 AND 40
-			 GROUP BY LOWER(BTRIM(filters->>'q'))
-			 ORDER BY hits DESC
-			 LIMIT 8`
-		).catch(() => [] as { q: string; hits: number }[]);
-
-		const seen = new Set<string>();
-		const result: SearchSuggestItem[] = [];
-
-		for (const row of rows) {
-			const label = row.q?.trim();
-			if (!label) continue;
-			const key = label.toLowerCase();
-			if (seen.has(key)) continue;
-			seen.add(key);
-			result.push({ label, kind: 'trending', query: label });
-		}
-
-		for (const fallback of FALLBACK_TRENDING) {
-			if (result.length >= 8) break;
-			const key = fallback.toLowerCase();
-			if (seen.has(key)) continue;
-			seen.add(key);
-			result.push({ label: fallback, kind: 'trending', query: fallback });
-		}
-
-		return result.slice(0, 8);
-	});
-
-	cacheSet('__trending__', items, TRENDING_CACHE_TTL_MS);
-	return items;
+	return FALLBACK_TRENDING.slice(0, 8).map((label) => ({
+		label,
+		kind: 'trending',
+		query: label
+	}));
 }
 
 function matchInMemoryList(

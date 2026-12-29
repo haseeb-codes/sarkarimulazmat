@@ -1,6 +1,5 @@
 <script lang="ts">
 	import TrendChartAsync from '$lib/components/trends/trend-chart-async.svelte';
-	import RecentSearches from '$lib/components/admin/recent-searches.svelte';
 	import { Skeleton } from '$lib/components/ui/skeleton/index.js';
 	import {
 		Table,
@@ -11,22 +10,14 @@
 		TableRow
 	} from '$lib/components/ui/table/index.js';
 	import type { AdminOverview } from '$lib/admin-types';
-	import ActivityIcon from '@lucide/svelte/icons/activity';
 	import UsersIcon from '@lucide/svelte/icons/users';
-	import SearchIcon from '@lucide/svelte/icons/search';
 	import MailIcon from '@lucide/svelte/icons/mail';
-	import MonitorSmartphoneIcon from '@lucide/svelte/icons/monitor-smartphone';
-	import FilterIcon from '@lucide/svelte/icons/filter';
 
 	let { data } = $props();
 
 	const overviewCards = [
 		{ key: 'users', label: 'Users', href: '#users' },
-		{ key: 'visitors', label: 'Visitors', href: '#traffic' },
-		{ key: 'pageViews', label: 'Page views', href: '#traffic' },
-		{ key: 'searches', label: 'Searches', href: '#searches' },
 		{ key: 'emails', label: 'Contact messages', href: '#messages' },
-		{ key: 'savedSearches', label: 'Saved searches', href: '#searches' },
 		{ key: 'jobInterests', label: 'Job interests', href: '#users' },
 		{ key: 'ads', label: 'Ads', href: '#overview' },
 		{ key: 'categoryPages', label: 'Category pages', href: '#overview' }
@@ -61,8 +52,8 @@
 				Data summary
 			</h1>
 			<p class="max-w-2xl text-sm text-muted-foreground">
-				Interactive totals and breakdowns from profiles, visitors, page views, searches, contact
-				messages, and ads — excluding job postings.
+				Interactive totals and breakdowns from profiles, contact messages, and ads — excluding job
+				postings.
 			</p>
 		</div>
 
@@ -93,157 +84,9 @@
 			</div>
 
 			<p class="text-xs text-muted-foreground">
-				{formatNumber(overview.emailSubscribedUsers)} email-subscribed users ·
-				{formatNumber(overview.linkedVisitors)} visitors linked to accounts
+				{formatNumber(overview.emailSubscribedUsers)} email-subscribed users
 			</p>
 		{/await}
-	</section>
-
-	<section id="traffic" class="space-y-3" aria-labelledby="admin-traffic-heading">
-		<div class="flex items-center gap-2 px-0.5">
-			<ActivityIcon class="size-4 text-primary" aria-hidden="true" />
-			<h2
-				id="admin-traffic-heading"
-				class="text-sm font-semibold tracking-wide text-muted-foreground uppercase"
-			>
-				Traffic
-			</h2>
-		</div>
-		<div class="grid gap-5 lg:grid-cols-2">
-			<TrendChartAsync
-				promise={data.pageViewsLast14Days}
-				title="Page views — last 14 days"
-				color="var(--chart-1)"
-				accent="var(--chart-1)"
-				emptyMessage="No page views in the last 14 days."
-			/>
-			<TrendChartAsync
-				promise={data.uniqueIpsLast14Days}
-				title="Unique IPs — last 14 days"
-				description="Distinct IP addresses with at least one page view each day."
-				color="var(--chart-2)"
-				accent="var(--chart-2)"
-				emptyMessage="No IP addresses recorded in the last 14 days."
-			/>
-		</div>
-		<TrendChartAsync
-			promise={data.newVisitorsLast30Days}
-			title="New visitors — last 30 days"
-			color="var(--chart-2)"
-			accent="var(--chart-2)"
-			emptyMessage="No new visitors in the last 30 days."
-		/>
-		<TrendChartAsync
-			promise={data.topPaths}
-			title="Top paths"
-			description="Most viewed routes by page-view count."
-			orientation="horizontal"
-			color="var(--chart-1)"
-			accent="var(--chart-1)"
-			emptyMessage="No page-view path data yet."
-		/>
-	</section>
-
-	<section id="searches" class="space-y-3" aria-labelledby="admin-searches-heading">
-		<div class="flex items-center gap-2 px-0.5">
-			<SearchIcon class="size-4 text-primary" aria-hidden="true" />
-			<h2
-				id="admin-searches-heading"
-				class="text-sm font-semibold tracking-wide text-muted-foreground uppercase"
-			>
-				Searches
-			</h2>
-		</div>
-		<div class="grid gap-5 lg:grid-cols-2">
-			<TrendChartAsync
-				promise={data.searchesLast14Days}
-				title="Searches — last 14 days"
-				color="var(--chart-3)"
-				accent="var(--chart-3)"
-				emptyMessage="No searches in the last 14 days."
-			/>
-			<TrendChartAsync
-				promise={data.searchKeywords}
-				title="Top search keywords"
-				description="From the most recent 2,000 search logs."
-				orientation="horizontal"
-				color="var(--chart-3)"
-				accent="var(--chart-3)"
-				emptyMessage="No keyword searches logged yet."
-			/>
-		</div>
-
-		<div class="space-y-3" aria-labelledby="admin-filter-usage-heading">
-			<div class="flex items-center gap-2 px-0.5">
-				<FilterIcon class="size-4 text-[var(--chart-3)]" aria-hidden="true" />
-				<h3
-					id="admin-filter-usage-heading"
-					class="text-xs font-medium tracking-wide text-muted-foreground uppercase"
-				>
-					Filter usage
-				</h3>
-			</div>
-			<div class="grid gap-5 lg:grid-cols-2">
-				<TrendChartAsync
-					promise={data.filterCategories}
-					title="Filter types used most"
-					description="How often each filter category appears in recent searches."
-					orientation="horizontal"
-					color="var(--chart-3)"
-					accent="var(--chart-3)"
-					emptyMessage="No applied filters logged yet."
-				/>
-				<TrendChartAsync
-					promise={data.topFilterValues}
-					title="Most applied filter values"
-					description="Concrete chip values users pick most often."
-					orientation="horizontal"
-					color="oklch(0.58 0.14 25)"
-					accent="oklch(0.58 0.14 25)"
-					emptyMessage="No filter values logged yet."
-				/>
-			</div>
-		</div>
-
-		<RecentSearches promise={data.recentSearches} />
-	</section>
-
-	<section id="devices" class="space-y-3" aria-labelledby="admin-devices-heading">
-		<div class="flex items-center gap-2 px-0.5">
-			<MonitorSmartphoneIcon class="size-4 text-primary" aria-hidden="true" />
-			<h2
-				id="admin-devices-heading"
-				class="text-sm font-semibold tracking-wide text-muted-foreground uppercase"
-			>
-				Devices
-			</h2>
-		</div>
-		<div class="grid gap-5 lg:grid-cols-3">
-			<TrendChartAsync
-				promise={data.deviceTypes}
-				title="Device type"
-				orientation="horizontal"
-				color="var(--chart-4)"
-				accent="var(--chart-4)"
-				emptyMessage="No device data yet."
-			/>
-			<TrendChartAsync
-				promise={data.browsers}
-				title="Browser"
-				orientation="horizontal"
-				color="var(--chart-4)"
-				accent="var(--chart-4)"
-				emptyMessage="No browser data yet."
-			/>
-			<TrendChartAsync
-				promise={data.os}
-				title="Operating system"
-				orientation="horizontal"
-				color="var(--chart-4)"
-				accent="var(--chart-4)"
-				emptyMessage="No OS data yet."
-			/>
-		</div>
 	</section>
 
 	<section id="users" class="space-y-3" aria-labelledby="admin-users-heading">

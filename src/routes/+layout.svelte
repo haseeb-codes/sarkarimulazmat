@@ -19,6 +19,7 @@
 	const isSocialImageRoute = $derived(page.url.pathname.startsWith('/social/'));
 	const isAdminRoute = $derived(page.url.pathname.startsWith('/admin'));
 	const isBarePage = $derived(isShareSnapshot || isSocialImageRoute || isAdminRoute);
+	const hideHeader = $derived(page.route.id === '/' && !page.error);
 	const isJobsPage = $derived(
 		page.route.id === '/' || page.route.id === '/[slug]' || page.route.id === '/jobs/[slug]'
 	);
@@ -70,9 +71,10 @@
 	<div class="flex min-h-svh flex-col">
 		<!-- One shared width shell so header / main / footer edges always match. -->
 		<div class="mx-auto flex w-full max-w-7xl flex-1 flex-col px-3 sm:px-4">
-			<header
-				class="sticky top-0 z-40 border-b border-border bg-background"
-			>
+			{#if !hideHeader}
+				<header
+					class="sticky top-0 z-40 border-b border-border bg-background"
+				>
 				<div class="flex h-12 w-full items-center gap-2 md:h-14 md:gap-3">
 					<a
 						href="/"
@@ -147,7 +149,8 @@
 						</div>
 					</nav>
 				{/if}
-			</header>
+				</header>
+			{/if}
 
 			<!-- relative z-0 keeps page content (e.g. CSS-column cards) under the sticky header -->
 			<main class="relative z-0 w-full flex-1 py-2 sm:py-4 md:py-8">

@@ -2,8 +2,6 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { listJobs, parseJobFilters } from '$lib/server/jobs';
 import { applyPersonalizedFilters } from '$lib/server/personalized-jobs';
-import { jobQueryTrackingFromLocals } from '$lib/server/request-context';
-import { repairedPathnameSearch } from '$lib/jobs-utils';
 
 export const GET: RequestHandler = async ({ url, locals }) => {
 	try {
@@ -20,14 +18,7 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 				? Math.floor(knownTotalParsed)
 				: undefined;
 
-		// `knownTotal` marks an infinite-scroll continuation; the search was already
-		// logged when its first page rendered.
-		const tracking =
-			knownTotal == null
-				? jobQueryTrackingFromLocals(locals, repairedPathnameSearch(url))
-				: undefined;
-
-		const result = await listJobs(filters, tracking, { knownTotal });
+		const result = await listJobs(filters, { knownTotal });
 		return json({
 			jobs: result.jobs,
 			total: result.total,

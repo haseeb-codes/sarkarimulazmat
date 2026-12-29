@@ -229,9 +229,6 @@ export const actions: Actions = {
 
 		try {
 			await transaction(async () => {
-				await execute(`DELETE FROM saved_searches WHERE user_id = $1`, [userId]);
-				await execute(`UPDATE search_logs SET user_id = NULL WHERE user_id = $1`, [userId]);
-				await execute(`UPDATE visitors SET user_id = NULL WHERE user_id = $1`, [userId]);
 				await execute(`DELETE FROM user_profiles WHERE id = $1`, [userId]);
 			});
 		} catch (err) {

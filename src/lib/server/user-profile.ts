@@ -231,28 +231,6 @@ export async function ensureUserProfile(data: {
 	}
 }
 
-/** Attach anonymous visitor activity to a signed-in user (no-op if already linked). */
-export async function linkVisitorToUser(visitorId: string, userId: string): Promise<void> {
-	const rows = await query<{ user_id: string | null }>(
-		`SELECT user_id FROM visitors WHERE id = $1`,
-		[visitorId]
-	);
-	const visitor = rows[0];
-	if (!visitor || visitor.user_id === userId) return;
-
-	await transaction(async () => {
-		await execute(`UPDATE visitors SET user_id = $2 WHERE id = $1`, [visitorId, userId]);
-		await execute(
-			`UPDATE saved_searches SET user_id = $2 WHERE visitor_id = $1 AND user_id IS NULL`,
-			[visitorId, userId]
-		);
-		await execute(
-			`UPDATE search_logs SET user_id = $2 WHERE visitor_id = $1 AND user_id IS NULL`,
-			[visitorId, userId]
-		);
-	});
-}
-
 function parseDateOnly(value: string): Date | null {
 	const trimmed = value.trim();
 	if (!trimmed) return null;
@@ -712,9 +690,6 @@ export async function updateUserProfile(userId: string, data: UpdateProfileInput
 
 export async function deleteUserAccount(userId: string): Promise<void> {
 	await transaction(async () => {
-		await execute(`DELETE FROM saved_searches WHERE user_id = $1`, [userId]);
-		await execute(`UPDATE search_logs SET user_id = NULL WHERE user_id = $1`, [userId]);
-		await execute(`UPDATE visitors SET user_id = NULL WHERE user_id = $1`, [userId]);
 		await execute(`DELETE FROM user_profiles WHERE id = $1`, [userId]);
 	});
 }

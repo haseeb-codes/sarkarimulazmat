@@ -6,11 +6,10 @@ import {
 	ensureUserProfile,
 	getJobInterestKeywords,
 	getOnboardingStage,
-	isProfileComplete,
-	linkVisitorToUser
+	isProfileComplete
 } from '$lib/server/user-profile';
 
-export const POST: RequestHandler = async ({ request, locals }) => {
+export const POST: RequestHandler = async ({ request }) => {
 	let body: { idToken?: unknown };
 	try {
 		body = (await request.json()) as { idToken?: unknown };
@@ -35,12 +34,6 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		const token = createMobileAccessToken(profile.id);
 		if (!token) {
 			return json({ error: 'Server auth is not configured.' }, { status: 500 });
-		}
-
-		if (locals.visitorId) {
-			await linkVisitorToUser(locals.visitorId, profile.id).catch((err) => {
-				console.error('Failed to link visitor on mobile login', err);
-			});
 		}
 
 		const [jobInterests, profileComplete] = await Promise.all([

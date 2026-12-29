@@ -21,7 +21,7 @@ export const GET: RequestHandler = async ({ url, request, locals }) => {
 				? Math.floor(knownTotalParsed)
 				: undefined;
 
-		const result = await listJobs(filters, undefined, { knownTotal });
+		const result = await listJobs(filters, { knownTotal });
 		return json({
 			jobs: result.jobs,
 			total: result.total,
