@@ -1,4 +1,4 @@
-tring name: Deploy to Hetzner
+name: Deploy to Hetzner
 
 on:
   push:
