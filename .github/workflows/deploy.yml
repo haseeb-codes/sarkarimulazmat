@@ -1,0 +1,64 @@
+name: Deploy to Hetzner
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate secrets
+        env:
+          HETZNER_HOST: ${{ secrets.HETZNER_HOST }}
+          HETZNER_SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+        run: |
+          if [ -z "$HETZNER_HOST" ] || [ -z "$HETZNER_SSH_KEY" ]; then
+            echo "Missing HETZNER_HOST or HETZNER_SSH_KEY repository secret." >&2
+            exit 1
+          fi
+
+      - name: Deploy over SSH
+        env:
+          HETZNER_HOST: ${{ secrets.HETZNER_HOST }}
+          HETZNER_SSH_KEY: ${{ secrets.HETZNER_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$HETZNER_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$HETZNER_HOST" >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 "deploy@${HETZNER_HOST}" 'bash -s' <<'REMOTE'
+            set -euo pipefail
+            cd /opt/sarkarimulazmat
+
+            PREV_HEAD=$(git rev-parse HEAD)
+            git pull --ff-only
+
+            if [ ! -d node_modules ] || ! git diff --quiet "$PREV_HEAD" HEAD -- package-lock.json; then
+              npm ci
+            fi
+
+            NODE_OPTIONS="--max-old-space-size=1024" npm run build
+            sudo systemctl restart sarkarimulazmat
+
+            for i in $(seq 1 15); do
+              if curl -fsS http://127.0.0.1:3000/health; then
+                echo ""
+                echo "Deploy healthy."
+                exit 0
+              fi
+              sleep 1
+            done
+
+            echo "Health check failed after restart." >&2
+            sudo systemctl status sarkarimulazmat --no-pager || true
+            exit 1
+          REMOTE
