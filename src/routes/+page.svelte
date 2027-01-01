@@ -5,7 +5,7 @@
 
 	const title = 'Temporarily Unavailable — Sarkari Mulazmat';
 	const description =
-		'Sarkari Mulazmat is temporarily unavailable and will be back online on January 10, 2027.';
+		'Sarkari Mulazmat is temporarily unavailable and will be back online by January 15, 2027.';
 	const canonical = $derived(new URL('/', page.url.origin).href);
 </script>
 
@@ -35,7 +35,7 @@
 		</div>
 
 		<h1 id="unavailable-heading" class="text-2xl font-semibold tracking-tight sm:text-3xl">
-			Website Unavailable Until January 10, 2027
+			Website Unavailable Until January 15, 2027
 		</h1>
 
 		<p class="mx-auto mt-3 max-w-lg text-sm leading-relaxed text-muted-foreground sm:text-base">
@@ -56,7 +56,7 @@
 					Expected Return Date
 				</p>
 				<p class="text-base font-semibold text-foreground sm:text-lg">
-					January 10, 2027
+					January 15, 2027
 				</p>
 			</div>
 		</div>
